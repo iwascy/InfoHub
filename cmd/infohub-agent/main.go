@@ -22,11 +22,27 @@ func main() {
 	once := flag.Bool("once", false, "run a single scan/push cycle and exit")
 	printUsage := flag.Bool("print", false, "scan local usage and print it to stdout (no server required)")
 	printJSON := flag.Bool("json", false, "with -print: output raw data items as JSON")
+	antigravityLogin := flag.Bool("antigravity-login", false, "authorize read-only Antigravity OAuth token via browser and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("infohub-agent", agentVersion)
+		return
+	}
+
+	if *antigravityLogin {
+		cfg, err := agent.LoadLoginConfig(*configPath)
+		if err != nil {
+			slog.Error("load agent config failed", "error", err)
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := agent.LoginAntigravity(ctx, cfg.Antigravity, os.Stdout); err != nil {
+			slog.Error("antigravity oauth login failed", "error", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -93,7 +109,14 @@ func main() {
 
 func defaultConfigPath() string {
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".config", "infohub-agent", "config.yaml")
+		userPath := filepath.Join(home, ".config", "infohub-agent", "config.yaml")
+		if _, err := os.Stat(userPath); err == nil {
+			return userPath
+		}
+		if _, err := os.Stat("/opt/homebrew/etc/infohub-agent/config.yaml"); err == nil {
+			return "/opt/homebrew/etc/infohub-agent/config.yaml"
+		}
+		return userPath
 	}
 	return "config.yaml"
 }

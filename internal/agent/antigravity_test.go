@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -130,5 +131,151 @@ func TestAntigravitySwitchStatsAndQuotaFallback(t *testing.T) {
 	groups, err := client.FetchGroups(context.Background())
 	if err != nil || len(groups) != 1 || groups[0].Name != "Gemini Models" || int(groups[0].FiveHour.UsedPercent+0.5) != 10 || int(groups[0].Week.UsedPercent+0.5) != 30 {
 		t.Fatalf("fallback groups = %+v, err = %v", groups, err)
+	}
+}
+
+func TestAntigravityQuotaClientCachesWithinIntervalAndRetriesWithoutProject(t *testing.T) {
+	now := time.Date(2026, 11, 19, 3, 0, 0, 0, time.UTC)
+	var summaryCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":loadCodeAssist"):
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"forbidden-proj"}`))
+		case strings.HasSuffix(r.URL.Path, ":retrieveUserQuotaSummary"):
+			summaryCalls++
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["project"] != "" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"project forbidden"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[
+				{"window":"5h","remainingFraction":0.8,"resetTime":"2026-11-19T08:00:00Z"},
+				{"window":"weekly","remainingFraction":0.6,"resetTime":"2026-11-26T00:00:00Z"}
+			]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	tokenPath := filepath.Join(t.TempDir(), "antigravity-token.json")
+	validToken := `{"managed_by":"infohub-agent","token":{"access_token":"ok","refresh_token":"rt","expiry":"2026-11-19T05:00:00Z"}}`
+	if err := os.WriteFile(tokenPath, []byte(validToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	filter := "gemini"
+	client := NewAntigravityQuotaClient(AntigravityConfig{
+		TokenPath:            tokenPath,
+		QuotaIntervalSeconds: 1200,
+		DisableSwitchQuota:   true,
+		GroupFilter:          &filter,
+	})
+	client.hosts = []string{server.URL}
+	client.now = func() time.Time { return now }
+
+	groups, err := client.FetchGroups(context.Background())
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("first FetchGroups = %+v, err = %v", groups, err)
+	}
+	// 首次携带 project 收到 403 后自动用空请求体重试成功（共 2 次请求），并清空缓存的 project。
+	if summaryCalls != 2 {
+		t.Fatalf("expected 2 summary calls on 403 retry, got %d", summaryCalls)
+	}
+
+	// 5 分钟后再次调用：命中 20 分钟内存缓存，不发起任何网络请求。
+	now = now.Add(5 * time.Minute)
+	if _, err := client.FetchGroups(context.Background()); err != nil {
+		t.Fatalf("cached FetchGroups: %v", err)
+	}
+	if summaryCalls != 2 {
+		t.Fatalf("expected cached call without network traffic, got %d", summaryCalls)
+	}
+
+	// 25 分钟后超过间隔：重新发起 1 次无 project 请求。
+	now = now.Add(20 * time.Minute)
+	if _, err := client.FetchGroups(context.Background()); err != nil {
+		t.Fatalf("refreshed FetchGroups: %v", err)
+	}
+	if summaryCalls != 3 {
+		t.Fatalf("expected 3 summary calls after interval elapsed, got %d", summaryCalls)
+	}
+}
+
+func TestAntigravityDisableSwitchQuota(t *testing.T) {
+	filter := "gemini"
+	client := NewAntigravityQuotaClient(AntigravityConfig{
+		TokenPath:          filepath.Join(t.TempDir(), "missing.json"),
+		DisableSwitchQuota: true,
+		GroupFilter:        &filter,
+	})
+	client.runSwitch = func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "quota" {
+			t.Fatal("agy-switch quota should not be called when DisableSwitchQuota is true")
+		}
+		return []byte(`{"today":{"total_tokens":500},"daily":[]}`), nil
+	}
+	if _, err := client.FetchGroups(context.Background()); err == nil {
+		t.Fatal("expected error when token missing and switch quota disabled")
+	}
+	records, err := client.FetchUsageRecords(context.Background())
+	if err != nil || len(records) != 1 || records[0].Total != 500 {
+		t.Fatalf("expected offline stats to remain available, got %+v, err=%v", records, err)
+	}
+}
+
+func TestLoginAntigravityWithManualInputWritesManagedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = r.ParseForm()
+			if r.Form.Get("code") != "auth-code-123" || r.Form.Get("grant_type") != "authorization_code" {
+				t.Errorf("unexpected token form: %v", r.Form)
+			}
+			_, _ = w.Write([]byte(`{"access_token":"at-new","refresh_token":"rt-new","expires_in":3600}`))
+		case "/userinfo":
+			_, _ = w.Write([]byte(`{"email":"pro@example.com"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	tokenPath := filepath.Join(t.TempDir(), "antigravity-token.json")
+	var out bytes.Buffer
+	err := LoginAntigravityWithOptions(context.Background(), AntigravityConfig{
+		TokenPath:    tokenPath,
+		ClientID:     "cid",
+		ClientSecret: "csecret",
+	}, &out, AntigravityLoginOptions{
+		AuthEndpoint:     server.URL + "/auth",
+		TokenEndpoint:    server.URL + "/token",
+		UserInfoEndpoint: server.URL + "/userinfo",
+		ListenAddr:       "127.0.0.1:0",
+		RedirectURI:      "http://localhost:51121/oauth-callback",
+		Stdin:            strings.NewReader("auth-code-123\n"),
+		SkipBrowser:      true,
+		SkipVerify:       true,
+	})
+	if err != nil {
+		t.Fatalf("LoginAntigravityWithOptions: %v", err)
+	}
+
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat token file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions, got %v", info.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(tokenPath)
+	var saved antigravityTokenFile
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("unmarshal saved token: %v", err)
+	}
+	if saved.ManagedBy != antigravityManagedBy || saved.Email != "pro@example.com" || saved.Token.RefreshToken != "rt-new" {
+		t.Fatalf("unexpected saved token: %+v", saved)
 	}
 }

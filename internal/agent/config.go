@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	defaultIntervalSeconds = 120
-	defaultPushTimeout     = 15
-	defaultClaudeQuotaTime = 8
+	defaultIntervalSeconds         = 120
+	defaultPushTimeout             = 15
+	defaultClaudeQuotaTime         = 8
+	defaultAntigravityQuotaSeconds = 1200
 )
 
 type Config struct {
@@ -30,20 +31,30 @@ type Config struct {
 	Log             config.LogConfig              `yaml:"log"`
 }
 
-// AntigravityConfig enables reporting Antigravity quota groups read with the
-// local Antigravity sign-in.
+// AntigravityConfig 控制 Antigravity 额度分组与本地 Token 用量的采集配置。
 type AntigravityConfig struct {
 	Enabled        bool   `yaml:"enabled"`
 	TokenPath      string `yaml:"token_path"`
 	SwitchCLIPath  string `yaml:"switch_cli_path"`
 	TimeoutSeconds int    `yaml:"timeout_seconds"`
-	// ClientID / ClientSecret are Antigravity's installed-app OAuth client,
-	// needed to refresh an expired token while Antigravity is not running.
+	// QuotaIntervalSeconds 限制在线请求 retrieveUserQuotaSummary 的最小间隔（秒），
+	// 窗口期内直接复用内存缓存，避免高频调用触发上游风控。
+	QuotaIntervalSeconds int `yaml:"quota_interval_seconds"`
+	// DisableSwitchQuota 为 true 时，不回退调用 agy-switch quota 读取第三方账号池，
+	// 仅保留 agy-switch stats 的纯离线本地 Token 统计能力。
+	DisableSwitchQuota bool `yaml:"disable_switch_quota"`
+	// ClientID / ClientSecret 为 Antigravity 内置 OAuth 客户端凭据，用于登录授权和刷新过期 token。
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"client_secret"`
-	// GroupFilter keeps groups whose display name contains it (case-insensitive);
-	// empty keeps every group.
+	// GroupFilter 按名称子串（忽略大小写）筛选分组；留空则保留全部分组。
 	GroupFilter *string `yaml:"group_filter"`
+}
+
+func (c AntigravityConfig) quotaInterval() time.Duration {
+	if c.QuotaIntervalSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(c.QuotaIntervalSeconds) * time.Second
 }
 
 func (c AntigravityConfig) includes(name string) bool {
@@ -108,6 +119,20 @@ func LoadPrintConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
+// LoadLoginConfig 加载一次性 OAuth 登录所需的配置，不强制校验 server.base_url。
+func LoadLoginConfig(path string) (Config, error) {
+	cfg, err := parseConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.Antigravity.TokenPath == "" || cfg.Antigravity.TokenPath == defaultLegacyAntigravityTokenPath {
+		cfg.Antigravity.TokenPath = filepath.Join(filepath.Dir(path), "antigravity-token.json")
+	}
+	return cfg, nil
+}
+
+const defaultLegacyAntigravityTokenPath = "~/.gemini/jetski-standalone-oauth-token"
+
 func parseConfig(path string) (Config, error) {
 	var cfg Config
 
@@ -122,6 +147,13 @@ func parseConfig(path string) (Config, error) {
 	expanded := os.ExpandEnv(string(content))
 	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
 		return cfg, fmt.Errorf("parse agent config yaml: %w", err)
+	}
+
+	if strings.TrimSpace(cfg.Antigravity.TokenPath) == "" {
+		siblingToken := filepath.Join(filepath.Dir(path), "antigravity-token.json")
+		if _, err := os.Stat(siblingToken); err == nil {
+			cfg.Antigravity.TokenPath = siblingToken
+		}
 	}
 
 	cfg.applyDefaults()
@@ -170,13 +202,16 @@ func (c *Config) applyDefaults() {
 		c.CodexQuota.TimeoutSeconds = defaultClaudeQuotaTime
 	}
 	if c.Antigravity.TokenPath == "" {
-		c.Antigravity.TokenPath = "~/.gemini/jetski-standalone-oauth-token"
+		c.Antigravity.TokenPath = defaultLegacyAntigravityTokenPath
 	}
 	if c.Antigravity.SwitchCLIPath == "" {
 		c.Antigravity.SwitchCLIPath = "/Applications/AntiGravity Switch.app/Contents/MacOS/agy-switch"
 	}
 	if c.Antigravity.TimeoutSeconds == 0 {
 		c.Antigravity.TimeoutSeconds = defaultClaudeQuotaTime
+	}
+	if c.Antigravity.QuotaIntervalSeconds == 0 {
+		c.Antigravity.QuotaIntervalSeconds = defaultAntigravityQuotaSeconds
 	}
 	if c.Antigravity.GroupFilter == nil {
 		filter := "gemini"

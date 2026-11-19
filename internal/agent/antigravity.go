@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,11 +21,14 @@ import (
 )
 
 const (
-	antigravitySource       = "antigravity"
-	antigravityUserAgent    = "antigravity/hub/2.23.0 darwin/arm64"
-	antigravityTokenURL     = "https://oauth2.googleapis.com/token"
-	antigravityTokenRefresh = 2 * time.Minute
-	antigravitySwitchMaxAge = 30 * time.Minute
+	antigravitySource        = "antigravity"
+	antigravityManagedBy     = "infohub-agent"
+	antigravityUserAgent     = "antigravity/hub/2.23.0 darwin/arm64"
+	antigravityTokenURL      = "https://oauth2.googleapis.com/token"
+	antigravityTokenRefresh  = 2 * time.Minute
+	antigravitySwitchMaxAge  = 30 * time.Minute
+	antigravityAuthCooldown  = 30 * time.Minute
+	antigravityErrorCooldown = 10 * time.Minute
 )
 
 // The daily host serves Antigravity traffic and reports live quota; the prod
@@ -41,9 +45,8 @@ type QuotaGroup struct {
 	Week     localscan.QuotaObservation
 }
 
-// AntigravityQuotaClient reads the Antigravity OAuth token file and queries
-// Cloud Code's quota summary. A refreshed access token is kept in memory
-// only; the token file belongs to Antigravity and is never rewritten.
+// AntigravityQuotaClient 读取 OAuth token 文件并低频查询 Cloud Code 额度汇总。
+// 对于外部（如客户端自带）token 文件始终只读不写；仅对 infohub-agent 自管的独立授权文件在轮换时更新。
 type AntigravityQuotaClient struct {
 	cfg        AntigravityConfig
 	httpClient *http.Client
@@ -52,14 +55,22 @@ type AntigravityQuotaClient struct {
 	now        func() time.Time
 	runSwitch  func(ctx context.Context, args ...string) ([]byte, error)
 
-	mu          sync.Mutex
-	accessToken string
-	expiresAt   time.Time
-	project     string
+	mu            sync.Mutex
+	accessToken   string
+	expiresAt     time.Time
+	project       string
+	projectLoaded bool
+
+	cachedGroups  []QuotaGroup
+	cachedAt      time.Time
+	cooldownUntil time.Time
+	cooldownErr   error
 }
 
 type antigravityTokenFile struct {
-	Token struct {
+	ManagedBy string `json:"managed_by,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Token     struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		Expiry       string `json:"expiry"`
@@ -67,9 +78,13 @@ type antigravityTokenFile struct {
 }
 
 func NewAntigravityQuotaClient(cfg AntigravityConfig) *AntigravityQuotaClient {
+	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
 	return &AntigravityQuotaClient{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		httpClient: &http.Client{Timeout: timeout},
 		hosts:      defaultAntigravityHosts,
 		tokenURL:   antigravityTokenURL,
 		now:        time.Now,
@@ -80,68 +95,153 @@ func (c *AntigravityQuotaClient) FetchGroups(ctx context.Context) ([]QuotaGroup,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	now := c.now()
+	if interval := c.cfg.quotaInterval(); interval > 0 {
+		if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < interval && !anyGroupWindowResetPassed(c.cachedGroups, now) {
+			return append([]QuotaGroup(nil), c.cachedGroups...), nil
+		}
+		if !c.cooldownUntil.IsZero() && now.Before(c.cooldownUntil) && c.cooldownErr != nil {
+			return nil, c.cooldownErr
+		}
+	}
+
 	token, err := c.token(ctx)
 	if err != nil {
-		if groups, switchErr := c.fetchSwitchQuotaGroups(ctx); switchErr == nil && len(groups) > 0 {
+		if groups, switchErr := c.fallbackSwitchGroups(ctx); switchErr == nil && len(groups) > 0 {
 			return groups, nil
 		}
+		c.recordFailure(now, err)
 		return nil, err
 	}
-	if c.project == "" {
-		if c.project, err = c.loadProject(ctx, token); err != nil {
-			if groups, switchErr := c.fetchSwitchQuotaGroups(ctx); switchErr == nil && len(groups) > 0 {
+	if !c.projectLoaded {
+		project, projErr := c.loadProject(ctx, token)
+		if projErr == nil {
+			c.project = project
+			c.projectLoaded = true
+		} else if strings.Contains(projErr.Error(), "no cloudaicompanionProject") {
+			// 个人 Google AI 订阅账号可能不返回 cloudaicompanionProject，允许空请求体查询额度。
+			c.project = ""
+			c.projectLoaded = true
+		} else {
+			if groups, switchErr := c.fallbackSwitchGroups(ctx); switchErr == nil && len(groups) > 0 {
 				return groups, nil
 			}
-			return nil, err
+			c.recordFailure(now, projErr)
+			return nil, projErr
 		}
 	}
+
 	var lastErr error
 	for _, host := range c.hosts {
-		var summary struct {
-			Groups []struct {
-				DisplayName string `json:"displayName"`
-				Buckets     []struct {
-					Window            string   `json:"window"`
-					RemainingFraction *float64 `json:"remainingFraction"`
-					ResetTime         string   `json:"resetTime"`
-					IsExhausted       bool     `json:"isExhausted"`
-				} `json:"buckets"`
-			} `json:"groups"`
-		}
-		if lastErr = c.call(ctx, token, host+"/v1internal:retrieveUserQuotaSummary", map[string]string{"project": c.project}, &summary); lastErr != nil {
+		groups, callErr := c.fetchHostQuotaSummary(ctx, token, host)
+		if callErr != nil {
+			lastErr = callErr
 			continue
 		}
-		var groups []QuotaGroup
-		for _, raw := range summary.Groups {
-			name := strings.TrimSpace(raw.DisplayName)
-			if !c.cfg.includes(name) {
-				continue
+		c.cachedGroups = append([]QuotaGroup(nil), groups...)
+		c.cachedAt = now
+		c.cooldownUntil = time.Time{}
+		c.cooldownErr = nil
+		return groups, nil
+	}
+	if groups, switchErr := c.fallbackSwitchGroups(ctx); switchErr == nil && len(groups) > 0 {
+		return groups, nil
+	}
+	c.recordFailure(now, lastErr)
+	return nil, lastErr
+}
+
+// fetchHostQuotaSummary 请求单个上游域名的额度汇总；若携带 project 返回 403，自动以空请求体重试一次。
+func (c *AntigravityQuotaClient) fetchHostQuotaSummary(ctx context.Context, token, host string) ([]QuotaGroup, error) {
+	type quotaSummaryResponse struct {
+		Groups []struct {
+			DisplayName string `json:"displayName"`
+			Buckets     []struct {
+				Window            string   `json:"window"`
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+				IsExhausted       bool     `json:"isExhausted"`
+			} `json:"buckets"`
+		} `json:"groups"`
+	}
+
+	body := map[string]string{}
+	if c.project != "" {
+		body["project"] = c.project
+	}
+	var summary quotaSummaryResponse
+	err := c.call(ctx, token, host+"/v1internal:retrieveUserQuotaSummary", body, &summary)
+	if err != nil && c.project != "" && strings.Contains(err.Error(), "status 403") {
+		err = c.call(ctx, token, host+"/v1internal:retrieveUserQuotaSummary", map[string]string{}, &summary)
+		if err == nil {
+			c.project = ""
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var groups []QuotaGroup
+	for _, raw := range summary.Groups {
+		name := strings.TrimSpace(raw.DisplayName)
+		if !c.cfg.includes(name) {
+			continue
+		}
+		group := QuotaGroup{Name: name}
+		for _, bucket := range raw.Buckets {
+			// Proto JSON 会省略值为 0 的 remainingFraction，缺失或标记耗尽时按 0 处理。
+			remaining := 0.0
+			if bucket.RemainingFraction != nil && !bucket.IsExhausted {
+				remaining = *bucket.RemainingFraction
 			}
-			group := QuotaGroup{Name: name}
-			for _, bucket := range raw.Buckets {
-				// Proto JSON omits a zero fraction: a bucket without one is spent.
-				remaining := 0.0
-				if bucket.RemainingFraction != nil && !bucket.IsExhausted {
-					remaining = *bucket.RemainingFraction
-				}
-				observation := localscan.QuotaObservation{OK: true, UsedPercent: clampUsed((1 - remaining) * 100), ResetAt: bucket.ResetTime}
-				switch strings.ToLower(bucket.Window) {
-				case "5h":
-					group.FiveHour = observation
-				case "weekly":
-					group.Week = observation
-				}
-			}
-			if group.FiveHour.OK || group.Week.OK {
-				groups = append(groups, group)
+			observation := localscan.QuotaObservation{OK: true, UsedPercent: clampUsed((1 - remaining) * 100), ResetAt: bucket.ResetTime}
+			switch strings.ToLower(bucket.Window) {
+			case "5h":
+				group.FiveHour = observation
+			case "weekly":
+				group.Week = observation
 			}
 		}
-		return groups, nil
+		if group.FiveHour.OK || group.Week.OK {
+			groups = append(groups, group)
+		}
 	}
-	if groups, switchErr := c.fetchSwitchQuotaGroups(ctx); switchErr == nil && len(groups) > 0 {
-		return groups, nil
+	return groups, nil
+}
+
+func (c *AntigravityQuotaClient) fallbackSwitchGroups(ctx context.Context) ([]QuotaGroup, error) {
+	if c.cfg.DisableSwitchQuota {
+		return nil, os.ErrNotExist
 	}
-	return nil, lastErr
+	return c.fetchSwitchQuotaGroups(ctx)
+}
+
+func (c *AntigravityQuotaClient) recordFailure(now time.Time, err error) {
+	if err == nil || c.cfg.quotaInterval() <= 0 {
+		return
+	}
+	msg := err.Error()
+	// 本地尚未放置 token 文件时不设长冷却，授权写入后下一轮即可立即生效。
+	if strings.Contains(msg, "no such file") {
+		return
+	}
+	cooldown := antigravityErrorCooldown
+	if strings.Contains(msg, "status 401") || strings.Contains(msg, "status 403") || strings.Contains(msg, "invalid_grant") {
+		cooldown = antigravityAuthCooldown
+	}
+	c.cooldownUntil = now.Add(cooldown)
+	c.cooldownErr = err
+}
+
+func anyGroupWindowResetPassed(groups []QuotaGroup, now time.Time) bool {
+	for _, g := range groups {
+		for _, reset := range []string{g.FiveHour.ResetAt, g.Week.ResetAt} {
+			if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(reset)); err == nil && !parsed.After(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type agySwitchTokenBucket struct {
@@ -347,8 +447,9 @@ func (c *AntigravityQuotaClient) token(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var refreshed struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expires_in"`
 	}
 	if err := c.do(req, &refreshed); err != nil {
 		return "", fmt.Errorf("refresh antigravity token: %w", err)
@@ -358,7 +459,33 @@ func (c *AntigravityQuotaClient) token(ctx context.Context) (string, error) {
 	}
 	c.accessToken = refreshed.AccessToken
 	c.expiresAt = now.Add(time.Duration(refreshed.ExpiresIn) * time.Second)
+
+	// 仅当凭据文件由 infohub-agent 自管时写回刷新结果，避免进程重启重复刷新并支持 refresh_token 轮换。
+	if file.ManagedBy == antigravityManagedBy {
+		file.Token.AccessToken = c.accessToken
+		file.Token.Expiry = c.expiresAt.UTC().Format(time.RFC3339Nano)
+		if strings.TrimSpace(refreshed.RefreshToken) != "" {
+			file.Token.RefreshToken = strings.TrimSpace(refreshed.RefreshToken)
+		}
+		_ = writeManagedTokenFile(expandHome(c.cfg.TokenPath), file)
+	}
 	return c.accessToken, nil
+}
+
+func writeManagedTokenFile(path string, file antigravityTokenFile) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (c *AntigravityQuotaClient) loadProject(ctx context.Context, token string) (string, error) {
