@@ -193,11 +193,30 @@ func TestIngestAntigravityQuotaGroups(t *testing.T) {
 	for _, bad := range []map[string]any{
 		{"machine_id": "mbp", "source": "antigravity", "quota_groups": []map[string]any{{"name": ""}}},
 		{"machine_id": "mbp", "source": "antigravity", "quota_groups": []map[string]any{{"name": "a"}, {"name": "a"}}},
+		{"machine_id": "mbp", "source": "antigravity", "quota_groups": []map[string]any{{"email": "zwcycy@gmail.com", "name": "Gemini Models"}, {"email": "ZWCYCY@gmail.com", "name": "Gemini Models"}}},
+		{"machine_id": "mbp", "source": "antigravity", "quota_groups": []map[string]any{{"email": "bad|email", "name": "Gemini Models"}}},
 		{"machine_id": "mbp", "source": "antigravity", "records": []map[string]any{{"file_path": "", "at": "2026-10-20T00:00:00Z"}}},
 		{"machine_id": "mbp", "source": "other"},
 	} {
 		if rec := post(bad); rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad payload %v accepted: %d", bad, rec.Code)
 		}
+	}
+
+	// 同一机器上报多个邮箱的同名模型分组，应分别落库互不覆盖。
+	multiRec := post(map[string]any{
+		"machine_id": "mbp",
+		"source":     "antigravity",
+		"quota_groups": []map[string]any{
+			{"email": "zwcycy@gmail.com", "name": "Gemini Models", "five_hour": map[string]any{"used_percent": 3}, "week": map[string]any{"used_percent": 6}},
+			{"email": "cycyzg@gmail.com", "name": "Gemini Models", "five_hour": map[string]any{"used_percent": 15}, "week": map[string]any{"used_percent": 30}},
+		},
+	})
+	if multiRec.Code != http.StatusOK {
+		t.Fatalf("multi-email status = %d body = %s", multiRec.Code, multiRec.Body.String())
+	}
+	multiGot, err := dataStore.ListAgentQuotaObservations(collector.AntigravitySourcePrefix)
+	if err != nil || len(multiGot) != 2 {
+		t.Fatalf("multi-email observations = %+v, %v", multiGot, err)
 	}
 }

@@ -13,8 +13,9 @@ import (
 )
 
 type DashboardOptions struct {
-	Template string
-	Accounts []string
+	Template            string
+	Accounts            []string
+	AntigravityAccounts []string
 }
 
 var errDashboardTemplate = errors.New("unsupported dashboard template")
@@ -29,6 +30,13 @@ func dashboardErrorStatus(err error) int {
 func dashboardAccounts(accounts []string) []string {
 	if accounts == nil {
 		return []string{"cycyzg@gmail.com", "qqcyan@gmail.com"}
+	}
+	return accounts
+}
+
+func dashboardAntigravityAccounts(accounts []string) []string {
+	if accounts == nil {
+		return []string{"zwcycy@gmail.com", "cycyzg@gmail.com"}
 	}
 	return accounts
 }
@@ -80,10 +88,11 @@ func (h *Handler) dashboardPage(r *http.Request) (einkDashboardPage, error) {
 	page.Device.Template = layout
 	page.Device.CodexAccounts = filterCodexAccounts(page.Device.CodexRows, dashboardAccounts(h.dashboardOptions.Accounts))
 	if layout == "trio" {
+		agAccounts := dashboardAntigravityAccounts(h.dashboardOptions.AntigravityAccounts)
 		if h.dashboardMockEnabled {
-			page.Device.Platforms = mockTrioPlatforms(page.Device)
+			page.Device.Platforms = mockTrioPlatforms(page.Device, agAccounts)
 		} else {
-			page.Device.Platforms = buildTrioPlatforms(snapshots, page.Device)
+			page.Device.Platforms = buildTrioPlatforms(snapshots, page.Device, agAccounts)
 			if updatedAt := trioUpdatedAt(snapshots, h.dashboardSources); updatedAt > 0 {
 				page.UpdatedAtUnix, page.UpdatedAt = updatedAt, formatHeaderTime(updatedAt)
 				page.Device.UpdatedAtUnix, page.Device.UpdatedAt = updatedAt, page.UpdatedAt

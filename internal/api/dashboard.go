@@ -132,6 +132,7 @@ type einkDevicePayload struct {
 type quotaAccount struct {
 	Name      string
 	Email     string
+	Group     string
 	FiveHour  quotaMetric
 	Week      quotaMetric
 	SourceKey string
@@ -808,7 +809,7 @@ func buildQuotaAccounts(items []model.DataItem, sourceKey string) ([]quotaAccoun
 		key := nonEmpty(stringExtra(item.Extra, "account_id"), name)
 		account, ok := byName[key]
 		if !ok {
-			account = &quotaAccount{Name: name, Email: stringExtra(item.Extra, "email"), SourceKey: sourceKey, FiveHour: quotaMetric{Unknown: true}, Week: quotaMetric{Unknown: true}}
+			account = &quotaAccount{Name: name, Email: stringExtra(item.Extra, "email"), Group: stringExtra(item.Extra, "group"), SourceKey: sourceKey, FiveHour: quotaMetric{Unknown: true}, Week: quotaMetric{Unknown: true}}
 			byName[key] = account
 			order = append(order, key)
 		}

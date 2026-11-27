@@ -15,6 +15,9 @@ dashboard:
   accounts:
     - "cycyzg@gmail.com"
     - "qqcyan@gmail.com"
+  antigravity_accounts:
+    - "zwcycy@gmail.com"
+    - "cycyzg@gmail.com"
   sources:
     sub2api: "sub2api"
 

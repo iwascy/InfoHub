@@ -55,9 +55,10 @@ func (s ServerConfig) EffectiveIngestToken() string {
 }
 
 type DashboardConfig struct {
-	Sources  DashboardSourceConfig `yaml:"sources"`
-	Template string                `yaml:"template"`
-	Accounts []string              `yaml:"accounts"`
+	Sources             DashboardSourceConfig `yaml:"sources"`
+	Template            string                `yaml:"template"`
+	Accounts            []string              `yaml:"accounts"`
+	AntigravityAccounts []string              `yaml:"antigravity_accounts"`
 }
 
 type DashboardSourceConfig struct {

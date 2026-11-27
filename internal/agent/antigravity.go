@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,8 +39,9 @@ var defaultAntigravityHosts = []string{
 	"https://cloudcode-pa.googleapis.com",
 }
 
-// QuotaGroup is one independently limited model pool.
+// QuotaGroup 表示单个账号下的独立限额模型池。
 type QuotaGroup struct {
+	Email    string
 	Name     string
 	FiveHour localscan.QuotaObservation
 	Week     localscan.QuotaObservation
@@ -56,6 +58,7 @@ type AntigravityQuotaClient struct {
 	runSwitch  func(ctx context.Context, args ...string) ([]byte, error)
 
 	mu            sync.Mutex
+	accountEmail  string
 	accessToken   string
 	expiresAt     time.Time
 	project       string
@@ -83,12 +86,75 @@ func NewAntigravityQuotaClient(cfg AntigravityConfig) *AntigravityQuotaClient {
 		timeout = 8 * time.Second
 	}
 	return &AntigravityQuotaClient{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: timeout},
-		hosts:      defaultAntigravityHosts,
-		tokenURL:   antigravityTokenURL,
-		now:        time.Now,
+		cfg:          cfg,
+		httpClient:   &http.Client{Timeout: timeout},
+		hosts:        defaultAntigravityHosts,
+		tokenURL:     antigravityTokenURL,
+		now:          time.Now,
+		accountEmail: strings.ToLower(strings.TrimSpace(cfg.Email)),
 	}
+}
+
+// AntigravityMultiClient 聚合同一台机器上的多个 Antigravity 账号客户端，
+// 每个账号独立维护 token、project 与缓存冷却，单账号失败不影响其他账号上报。
+type AntigravityMultiClient struct {
+	clients []*AntigravityQuotaClient
+	logger  *slog.Logger
+}
+
+// NewAntigravityFetcher 按配置返回单账号或多账号 Antigravity 采集客户端。
+func NewAntigravityFetcher(cfg AntigravityConfig, logger *slog.Logger) groupFetcher {
+	accounts := cfg.resolvedAccounts()
+	if len(accounts) <= 1 {
+		singleCfg := cfg
+		if len(accounts) == 1 {
+			singleCfg.Email = accounts[0].Email
+			singleCfg.TokenPath = accounts[0].TokenPath
+		}
+		return NewAntigravityQuotaClient(singleCfg)
+	}
+	clients := make([]*AntigravityQuotaClient, 0, len(accounts))
+	for _, acc := range accounts {
+		subCfg := cfg
+		subCfg.Email = acc.Email
+		subCfg.TokenPath = acc.TokenPath
+		subCfg.Accounts = nil
+		clients = append(clients, NewAntigravityQuotaClient(subCfg))
+	}
+	return &AntigravityMultiClient{clients: clients, logger: logger}
+}
+
+func (m *AntigravityMultiClient) FetchGroups(ctx context.Context) ([]QuotaGroup, error) {
+	var (
+		all  []QuotaGroup
+		errs []string
+	)
+	for _, client := range m.clients {
+		groups, err := client.FetchGroups(ctx)
+		if err != nil {
+			label := firstNonEmptyStr(client.cfg.Email, client.cfg.TokenPath)
+			errs = append(errs, fmt.Sprintf("%s: %v", label, err))
+			if m.logger != nil {
+				m.logger.Warn("antigravity account quota fetch failed", "account", label, "error", err)
+			}
+			continue
+		}
+		all = append(all, groups...)
+	}
+	if len(all) > 0 {
+		return all, nil
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return nil, nil
+}
+
+func (m *AntigravityMultiClient) FetchUsageRecords(ctx context.Context) ([]store.LocalUsageRecord, error) {
+	if len(m.clients) == 0 {
+		return nil, nil
+	}
+	return m.clients[0].FetchUsageRecords(ctx)
 }
 
 func (c *AntigravityQuotaClient) FetchGroups(ctx context.Context) ([]QuotaGroup, error) {
@@ -187,7 +253,7 @@ func (c *AntigravityQuotaClient) fetchHostQuotaSummary(ctx context.Context, toke
 		if !c.cfg.includes(name) {
 			continue
 		}
-		group := QuotaGroup{Name: name}
+		group := QuotaGroup{Email: c.accountEmail, Name: name}
 		for _, bucket := range raw.Buckets {
 			// Proto JSON 会省略值为 0 的 remainingFraction，缺失或标记耗尽时按 0 处理。
 			remaining := 0.0
@@ -335,7 +401,11 @@ func (c *AntigravityQuotaClient) fetchSwitchQuotaGroups(ctx context.Context) ([]
 	}
 	var payload struct {
 		SchemaVersion int `json:"schema_version"`
-		Quota         struct {
+		Account       struct {
+			Email string `json:"email"`
+		} `json:"account"`
+		Email string `json:"email"`
+		Quota struct {
 			LastUpdated int64 `json:"last_updated"`
 			IsForbidden bool  `json:"is_forbidden"`
 			QuotaGroups []struct {
@@ -361,13 +431,14 @@ func (c *AntigravityQuotaClient) fetchSwitchQuotaGroups(ctx context.Context) ([]
 	if payload.Quota.LastUpdated > 0 && c.now().Sub(time.Unix(payload.Quota.LastUpdated, 0)) > antigravitySwitchMaxAge {
 		return nil, fmt.Errorf("agy-switch quota is stale")
 	}
+	email := strings.ToLower(firstNonEmptyStr(c.accountEmail, payload.Account.Email, payload.Email))
 	var groups []QuotaGroup
 	for _, raw := range payload.Quota.QuotaGroups {
 		name := strings.TrimSpace(raw.DisplayName)
 		if !c.cfg.includes(name) {
 			continue
 		}
-		group := QuotaGroup{Name: name}
+		group := QuotaGroup{Email: email, Name: name}
 		for _, bucket := range raw.Buckets {
 			if !bucket.RemainingFractionKnown {
 				continue
@@ -423,6 +494,9 @@ func (c *AntigravityQuotaClient) token(ctx context.Context) (string, error) {
 	var file antigravityTokenFile
 	if err := json.Unmarshal(content, &file); err != nil {
 		return "", fmt.Errorf("decode antigravity token: %w", err)
+	}
+	if c.accountEmail == "" && strings.TrimSpace(file.Email) != "" {
+		c.accountEmail = strings.ToLower(strings.TrimSpace(file.Email))
 	}
 	if expiry, err := time.Parse(time.RFC3339Nano, file.Token.Expiry); err == nil && file.Token.AccessToken != "" && now.Add(antigravityTokenRefresh).Before(expiry) {
 		c.accessToken, c.expiresAt = file.Token.AccessToken, expiry

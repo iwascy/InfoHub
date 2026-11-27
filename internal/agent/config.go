@@ -31,12 +31,20 @@ type Config struct {
 	Log             config.LogConfig              `yaml:"log"`
 }
 
+// AntigravityAccountConfig 描述单个 Antigravity 账号的独立 OAuth 凭据配置。
+type AntigravityAccountConfig struct {
+	Email     string `yaml:"email"`
+	TokenPath string `yaml:"token_path"`
+}
+
 // AntigravityConfig 控制 Antigravity 额度分组与本地 Token 用量的采集配置。
 type AntigravityConfig struct {
-	Enabled        bool   `yaml:"enabled"`
-	TokenPath      string `yaml:"token_path"`
-	SwitchCLIPath  string `yaml:"switch_cli_path"`
-	TimeoutSeconds int    `yaml:"timeout_seconds"`
+	Enabled        bool                       `yaml:"enabled"`
+	Email          string                     `yaml:"email"`
+	TokenPath      string                     `yaml:"token_path"`
+	Accounts       []AntigravityAccountConfig `yaml:"accounts"`
+	SwitchCLIPath  string                     `yaml:"switch_cli_path"`
+	TimeoutSeconds int                        `yaml:"timeout_seconds"`
 	// QuotaIntervalSeconds 限制在线请求 retrieveUserQuotaSummary 的最小间隔（秒），
 	// 窗口期内直接复用内存缓存，避免高频调用触发上游风控。
 	QuotaIntervalSeconds int `yaml:"quota_interval_seconds"`
@@ -48,6 +56,59 @@ type AntigravityConfig struct {
 	ClientSecret string `yaml:"client_secret"`
 	// GroupFilter 按名称子串（忽略大小写）筛选分组；留空则保留全部分组。
 	GroupFilter *string `yaml:"group_filter"`
+}
+
+func (c AntigravityConfig) resolvedAccounts() []AntigravityAccountConfig {
+	if len(c.Accounts) == 0 {
+		return []AntigravityAccountConfig{{
+			Email:     strings.ToLower(strings.TrimSpace(c.Email)),
+			TokenPath: strings.TrimSpace(c.TokenPath),
+		}}
+	}
+	accounts := make([]AntigravityAccountConfig, 0, len(c.Accounts))
+	for _, acc := range c.Accounts {
+		tokenPath := strings.TrimSpace(acc.TokenPath)
+		if tokenPath == "" {
+			continue
+		}
+		accounts = append(accounts, AntigravityAccountConfig{
+			Email:     strings.ToLower(strings.TrimSpace(acc.Email)),
+			TokenPath: tokenPath,
+		})
+	}
+	return accounts
+}
+
+// ResolveLoginTokenPath 根据命令行参数与配置解析本次 OAuth 登录应写入的凭据路径。
+func (c AntigravityConfig) ResolveLoginTokenPath(configPath, accountFlag, tokenFlag string) string {
+	if p := strings.TrimSpace(tokenFlag); p != "" {
+		return p
+	}
+	if account := strings.ToLower(strings.TrimSpace(accountFlag)); account != "" {
+		for _, acc := range c.Accounts {
+			if strings.EqualFold(strings.TrimSpace(acc.Email), account) && strings.TrimSpace(acc.TokenPath) != "" {
+				return strings.TrimSpace(acc.TokenPath)
+			}
+		}
+		localPart := account
+		if at := strings.Index(localPart, "@"); at > 0 {
+			localPart = localPart[:at]
+		}
+		sanitized := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				return r
+			}
+			return '-'
+		}, localPart)
+		if sanitized == "" {
+			sanitized = "account"
+		}
+		return filepath.Join(filepath.Dir(configPath), "antigravity-token-"+sanitized+".json")
+	}
+	if c.TokenPath == "" || c.TokenPath == defaultLegacyAntigravityTokenPath {
+		return filepath.Join(filepath.Dir(configPath), "antigravity-token.json")
+	}
+	return c.TokenPath
 }
 
 func (c AntigravityConfig) quotaInterval() time.Duration {

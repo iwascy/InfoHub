@@ -48,12 +48,18 @@ codex_quota:
 
 # Antigravity 额度：通过 `infohub-agent -antigravity-login` 完成一次性浏览器 OAuth 授权，
 # 低频只读调用 Cloud Code retrieveUserQuotaSummary，上报 Gemini 家族的 5H / 周额度分组。
+# 多账号可配置 accounts 列表，并配合 `-antigravity-account <email>` 逐个完成授权。
 # OAuth client 可写在同目录 .env 中；服务端需开启 collectors.antigravity。
 antigravity:
   enabled: false
   client_id: "${ANTIGRAVITY_OAUTH_CLIENT_ID}"
   client_secret: "${ANTIGRAVITY_OAUTH_CLIENT_SECRET}"
   # token_path: "~/.config/infohub-agent/antigravity-token.json"
+  # accounts:
+  #   - email: "zwcycy@gmail.com"
+  #     token_path: "~/.config/infohub-agent/antigravity-token.json"
+  #   - email: "cycyzg@gmail.com"
+  #     token_path: "~/.config/infohub-agent/antigravity-token-cycyzg.json"
   # quota_interval_seconds: 1200   # 在线查询最小间隔（默认 20 分钟），窗口期内复用内存缓存
   # disable_switch_quota: true     # 禁用从 AntiGravity Switch 回退读取额度，仅用其离线统计本地 Token
   # switch_cli_path: "/Applications/AntiGravity Switch.app/Contents/MacOS/agy-switch"

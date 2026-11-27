@@ -23,6 +23,8 @@ func main() {
 	printUsage := flag.Bool("print", false, "scan local usage and print it to stdout (no server required)")
 	printJSON := flag.Bool("json", false, "with -print: output raw data items as JSON")
 	antigravityLogin := flag.Bool("antigravity-login", false, "authorize read-only Antigravity OAuth token via browser and exit")
+	antigravityAccount := flag.String("antigravity-account", "", "with -antigravity-login: target account email to match token_path")
+	antigravityToken := flag.String("antigravity-token", "", "with -antigravity-login: override output token file path")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -37,6 +39,7 @@ func main() {
 			slog.Error("load agent config failed", "error", err)
 			os.Exit(1)
 		}
+		cfg.Antigravity.TokenPath = cfg.Antigravity.ResolveLoginTokenPath(*configPath, *antigravityAccount, *antigravityToken)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		if err := agent.LoginAntigravity(ctx, cfg.Antigravity, os.Stdout); err != nil {

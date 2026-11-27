@@ -43,8 +43,9 @@ type ingestQuota struct {
 	Week     *ingestQuotaWindow `json:"week"`
 }
 
-// ingestQuotaGroup is one independently limited model pool (Antigravity).
+// ingestQuotaGroup 表示单个独立限额模型池（Antigravity），支持通过 email 区分多账号。
 type ingestQuotaGroup struct {
+	Email    string             `json:"email"`
 	Name     string             `json:"name"`
 	FiveHour *ingestQuotaWindow `json:"five_hour"`
 	Week     *ingestQuotaWindow `json:"week"`
@@ -187,15 +188,25 @@ func (h *Handler) ingestQuotaGroups(w http.ResponseWriter, r *http.Request, mach
 	observations := make([]store.AgentQuotaObservation, 0, len(req.QuotaGroups))
 	seen := map[string]bool{}
 	for index, group := range req.QuotaGroups {
+		email := strings.ToLower(strings.TrimSpace(group.Email))
 		name := strings.TrimSpace(group.Name)
-		if name == "" || len(name) > 80 || seen[name] {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "quota group name must be unique, non-empty and at most 80 bytes", "group_index": index})
+		if len(email) > 120 || strings.Contains(email, "|") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "quota group email must be at most 120 bytes and not contain '|'", "group_index": index})
 			return
 		}
-		seen[name] = true
+		if name == "" || len(name) > 80 || strings.Contains(name, "|") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "quota group name must be non-empty, at most 80 bytes and not contain '|'", "group_index": index})
+			return
+		}
+		sourceKey := collector.FormatAntigravityObservationSource(email, name)
+		if seen[sourceKey] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "quota group email and name must be unique", "group_index": index})
+			return
+		}
+		seen[sourceKey] = true
 		obs := store.AgentQuotaObservation{
 			Machine:       machine,
-			Source:        collector.AntigravitySourcePrefix + name,
+			Source:        sourceKey,
 			Quota5hUsed:   -1,
 			QuotaWeekUsed: -1,
 			ObservedAt:    now,

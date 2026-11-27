@@ -59,7 +59,11 @@ func main() {
 	handler := api.NewRouter(dataStore, registry, taskScheduler, logger, cfg.Server.AuthToken, cfg.Server.DashboardToken, cfg.Server.EffectiveIngestToken(), cfg.Server.MockEnabled, api.DashboardSources{
 		Sub2API: cfg.Dashboard.Sources.Sub2API,
 		Codex:   cfg.Dashboard.Sources.Codex,
-	}, api.DashboardOptions{Template: cfg.Dashboard.Template, Accounts: cfg.Dashboard.Accounts})
+	}, api.DashboardOptions{
+		Template:            cfg.Dashboard.Template,
+		Accounts:            cfg.Dashboard.Accounts,
+		AntigravityAccounts: cfg.Dashboard.AntigravityAccounts,
+	})
 	server := &http.Server{
 		Addr:              cfg.Server.Address(),
 		Handler:           handler,

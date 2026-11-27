@@ -279,3 +279,84 @@ func TestLoginAntigravityWithManualInputWritesManagedToken(t *testing.T) {
 		t.Fatalf("unexpected saved token: %+v", saved)
 	}
 }
+
+func TestAntigravityMultiClientPropagatesEmailAndToleratesPartialFailure(t *testing.T) {
+	now := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":loadCodeAssist"):
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1"}`))
+		case strings.HasSuffix(r.URL.Path, ":retrieveUserQuotaSummary"):
+			switch r.Header.Get("Authorization") {
+			case "Bearer tok-zw":
+				_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"5h","remainingFraction":0.97},{"window":"weekly","remainingFraction":0.94}]}]}`))
+			case "Bearer tok-cy":
+				_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"5h","remainingFraction":0.80},{"window":"weekly","remainingFraction":0.60}]}]}`))
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	tokZW := filepath.Join(dir, "token-zw.json")
+	tokCY := filepath.Join(dir, "token-cy.json")
+	_ = os.WriteFile(tokZW, []byte(`{"managed_by":"infohub-agent","email":"zwcycy@gmail.com","token":{"access_token":"tok-zw","refresh_token":"rt1","expiry":"2026-11-27T09:00:00Z"}}`), 0o600)
+	_ = os.WriteFile(tokCY, []byte(`{"managed_by":"infohub-agent","email":"cycyzg@gmail.com","token":{"access_token":"tok-cy","refresh_token":"rt2","expiry":"2026-11-27T09:00:00Z"}}`), 0o600)
+
+	filter := "gemini"
+	fetcher := NewAntigravityFetcher(AntigravityConfig{
+		Enabled:            true,
+		DisableSwitchQuota: true,
+		GroupFilter:        &filter,
+		Accounts: []AntigravityAccountConfig{
+			{TokenPath: tokZW},
+			{Email: "cycyzg@gmail.com", TokenPath: tokCY},
+			{Email: "missing@gmail.com", TokenPath: filepath.Join(dir, "missing.json")},
+		},
+	}, nil)
+	multi, ok := fetcher.(*AntigravityMultiClient)
+	if !ok || len(multi.clients) != 3 {
+		t.Fatalf("expected AntigravityMultiClient with 3 subclients, got %T", fetcher)
+	}
+	for _, c := range multi.clients {
+		c.hosts = []string{server.URL}
+		c.now = func() time.Time { return now }
+	}
+
+	groups, err := multi.FetchGroups(context.Background())
+	if err != nil {
+		t.Fatalf("FetchGroups: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups from valid accounts, got %+v", groups)
+	}
+	if groups[0].Email != "zwcycy@gmail.com" || int(groups[0].FiveHour.UsedPercent+0.5) != 3 {
+		t.Fatalf("group 0 = %+v", groups[0])
+	}
+	if groups[1].Email != "cycyzg@gmail.com" || int(groups[1].Week.UsedPercent+0.5) != 40 {
+		t.Fatalf("group 1 = %+v", groups[1])
+	}
+}
+
+func TestResolveLoginTokenPath(t *testing.T) {
+	cfg := AntigravityConfig{
+		TokenPath: "/etc/infohub-agent/antigravity-token.json",
+		Accounts: []AntigravityAccountConfig{
+			{Email: "zwcycy@gmail.com", TokenPath: "/etc/infohub-agent/antigravity-token.json"},
+			{Email: "cycyzg@gmail.com", TokenPath: "/etc/infohub-agent/antigravity-token-cycyzg.json"},
+		},
+	}
+	if got := cfg.ResolveLoginTokenPath("/etc/infohub-agent/config.yaml", "cycyzg@gmail.com", ""); got != "/etc/infohub-agent/antigravity-token-cycyzg.json" {
+		t.Fatalf("matched account path = %q", got)
+	}
+	if got := cfg.ResolveLoginTokenPath("/etc/infohub-agent/config.yaml", "other@gmail.com", ""); got != "/etc/infohub-agent/antigravity-token-other.json" {
+		t.Fatalf("derived account path = %q", got)
+	}
+	if got := cfg.ResolveLoginTokenPath("/etc/infohub-agent/config.yaml", "cycyzg@gmail.com", "/tmp/custom.json"); got != "/tmp/custom.json" {
+		t.Fatalf("explicit token path = %q", got)
+	}
+}

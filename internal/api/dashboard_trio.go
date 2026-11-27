@@ -7,16 +7,13 @@ import (
 )
 
 const (
-	trioCPASource         = "cpa"
-	trioClaudeLocalSource = "claude_local"
 	trioCodexLocalSource  = "codex_local"
 	trioAntigravitySource = "antigravity"
 	trioTokensLabel       = "今日"
 	trioNoFiveHour        = "不限"
 )
 
-// einkPlatform is one block of the trio layout: a usage summary plus the
-// quota rows of its accounts or model groups.
+// einkPlatform 表示墨水屏面板中的一个平台区块：包含今日/本周 Token 用量以及各账号额度行。
 type einkPlatform struct {
 	Key        string         `json:"key"`
 	Name       string         `json:"name"`
@@ -26,30 +23,16 @@ type einkPlatform struct {
 	Rows       []einkQuotaRow `json:"rows"`
 }
 
-func buildTrioPlatforms(snapshots map[string]model.SourceSnapshot, device einkDevicePayload) []einkPlatform {
-	claude := snapshots[trioCPASource]
-	claudeUsage := mergeProductUsageSnapshot(claude, snapshots[trioClaudeLocalSource], "claude")
-	claudeToday := buildProductDashboard(claudeUsage, "claude", "Claude 今日消耗")
-	claudeWeek := buildProductWeek(claudeUsage.Items, "claude", "Claude 本周用量")
-	claudeRows := buildClaudeTrioRows(snapshots[trioCPASource], snapshots[trioClaudeLocalSource])
-	for index := range claudeRows {
-		if email := strings.TrimSpace(claudeRows[index].Email); email != "" {
-			claudeRows[index].Account = email
-		}
+func buildTrioPlatforms(snapshots map[string]model.SourceSnapshot, device einkDevicePayload, antigravityAccounts ...[]string) []einkPlatform {
+	var configuredAG []string
+	if len(antigravityAccounts) > 0 {
+		configuredAG = antigravityAccounts[0]
 	}
 
 	antigravity := snapshots[trioAntigravitySource]
 	antigravityToday := buildProductDashboard(antigravity, "antigravity", "Antigravity 今日消耗")
 	antigravityWeek := buildProductWeek(antigravity.Items, "antigravity", "Antigravity 本周用量")
 	return []einkPlatform{
-		{
-			Key:        "claude",
-			Name:       "Claude Pro",
-			Today:      trioTokenText(claudeToday),
-			TodayLabel: trioTokensLabel,
-			UsageNote:  trioWeekNote(claudeWeek.DisplayValue),
-			Rows:       trioCompactRows(claudeRows),
-		},
 		{
 			Key:        "codex",
 			Name:       "Codex",
@@ -64,53 +47,88 @@ func buildTrioPlatforms(snapshots map[string]model.SourceSnapshot, device einkDe
 			Today:      trioTokenText(antigravityToday),
 			TodayLabel: trioTokensLabel,
 			UsageNote:  trioWeekNote(antigravityWeek.DisplayValue),
-			Rows:       trioCompactRows(markMissingFiveHour(trioQuotaRows(antigravity, trioAntigravitySource, "Gemini"))),
+			Rows:       trioCompactRows(markMissingFiveHour(buildAntigravityTrioRows(antigravity, configuredAG))),
 		},
 	}
 }
 
-// buildClaudeTrioRows 合并 CPA 与本机 Claude Code（claude_local）的配额行；
-// 若无在线额度，则保留占位行以保持面板布局。
-func buildClaudeTrioRows(cpaSnapshot, localSnapshot model.SourceSnapshot) []einkQuotaRow {
-	var rows []einkQuotaRow
-	cpaAccounts, _, _ := buildQuotaAccounts(cpaSnapshot.Items, trioCPASource)
-	for _, acc := range cpaAccounts {
-		rows = append(rows, buildQuotaRow(acc))
+// buildAntigravityTrioRows 按配置邮箱顺序匹配 Antigravity 账号额度行；
+// 未上报的邮箱保留占位行显示 "--"，若同一邮箱存在多个模型分组则优先展示主池 Gemini Models。
+func buildAntigravityTrioRows(snapshot model.SourceSnapshot, accounts []string) []einkQuotaRow {
+	quotaAccounts, _, _ := buildQuotaAccounts(snapshot.Items, trioAntigravitySource)
+	configured := dashboardAntigravityAccounts(accounts)
+	if len(configured) == 0 {
+		return fallbackAntigravityRows(quotaAccounts)
 	}
-	localAccounts, _, _ := buildQuotaAccounts(localSnapshot.Items, trioClaudeLocalSource)
-	for _, acc := range localAccounts {
+
+	rows := make([]einkQuotaRow, 0, len(configured))
+	seen := map[string]bool{}
+	for _, rawEmail := range configured {
+		email := strings.ToLower(strings.TrimSpace(rawEmail))
+		if email == "" || seen[email] {
+			continue
+		}
+		seen[email] = true
+
+		var matches []quotaAccount
+		for _, acc := range quotaAccounts {
+			accEmail := strings.TrimSpace(acc.Email)
+			if strings.EqualFold(accEmail, email) || (accEmail == "" && strings.EqualFold(strings.TrimSpace(acc.Name), email)) {
+				matches = append(matches, acc)
+			}
+		}
+		row := selectAntigravityRow(matches)
+		row.Account = email
+		row.Email = email
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func selectAntigravityRow(matches []quotaAccount) einkQuotaRow {
+	if len(matches) == 0 {
+		return emptyQuotaRow()
+	}
+	var primary []einkQuotaRow
+	var fullWindow []einkQuotaRow
+	all := make([]einkQuotaRow, 0, len(matches))
+	for _, acc := range matches {
 		row := buildQuotaRow(acc)
-		if row.Account == "Claude Local" {
-			row.Account = "Claude Code"
+		all = append(all, row)
+		if strings.EqualFold(strings.TrimSpace(acc.Group), "Gemini Models") {
+			primary = append(primary, row)
+		}
+		if !acc.FiveHour.Unknown && !acc.Week.Unknown {
+			fullWindow = append(fullWindow, row)
+		}
+	}
+	if len(primary) > 0 {
+		return pickFocusQuotaRow(primary)
+	}
+	if len(fullWindow) > 0 {
+		return pickFocusQuotaRow(fullWindow)
+	}
+	return pickFocusQuotaRow(all)
+}
+
+func fallbackAntigravityRows(accounts []quotaAccount) []einkQuotaRow {
+	rows := make([]einkQuotaRow, 0, len(accounts))
+	for _, account := range accounts {
+		row := buildQuotaRow(account)
+		if email := strings.TrimSpace(row.Email); email != "" {
+			row.Account = email
 		}
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
 		row := emptyQuotaRow()
-		row.Account = "Claude Pro"
+		row.Account = "Gemini"
 		rows = append(rows, row)
 	}
 	return rows
 }
 
-// trioQuotaRows returns the snapshot's quota rows, or one unknown row named
-// placeholder so the panel keeps its shape before the first collection.
-func trioQuotaRows(snapshot model.SourceSnapshot, sourceKey, placeholder string) []einkQuotaRow {
-	accounts, _, _ := buildQuotaAccounts(snapshot.Items, sourceKey)
-	rows := make([]einkQuotaRow, 0, len(accounts))
-	for _, account := range accounts {
-		rows = append(rows, buildQuotaRow(account))
-	}
-	if len(rows) == 0 {
-		row := emptyQuotaRow()
-		row.Account = placeholder
-		rows = append(rows, row)
-	}
-	return rows
-}
-
-// markMissingFiveHour labels groups that report a weekly limit but no 5H
-// window upstream; a row with neither window stays unknown.
+// markMissingFiveHour 为仅含周限额的分组标记“不限”，无任何窗口数据时保持 "--"。
 func markMissingFiveHour(rows []einkQuotaRow) []einkQuotaRow {
 	for index := range rows {
 		if rows[index].FiveHour.Text == "--" && rows[index].Week.Text != "--" {
@@ -120,8 +138,7 @@ func markMissingFiveHour(rows []einkQuotaRow) []einkQuotaRow {
 	return rows
 }
 
-// trioCompactRows copies rows and shortens the 5H reset to its time of day;
-// the window is at most five hours long, so the date adds nothing.
+// trioCompactRows 复制行并将 5H 重置时间压缩为当日时分（HH:MM）。
 func trioCompactRows(rows []einkQuotaRow) []einkQuotaRow {
 	result := append([]einkQuotaRow(nil), rows...)
 	for index := range result {
@@ -149,22 +166,25 @@ func trioWeekNote(week string) string {
 
 func trioUpdatedAt(snapshots map[string]model.SourceSnapshot, sources DashboardSources) int64 {
 	selected := map[string]model.SourceSnapshot{}
-	for _, key := range []string{sources.Sub2APIKey(), trioCPASource, trioAntigravitySource} {
+	for _, key := range []string{sources.Sub2APIKey(), trioAntigravitySource} {
 		if snapshot, ok := snapshots[key]; ok && key != "" {
 			selected[key] = snapshot
 		}
 	}
-	for _, key := range []string{trioClaudeLocalSource, trioCodexLocalSource} {
-		if snapshot, ok := snapshots[key]; ok && len(snapshot.Items) > 0 {
-			selected[key] = snapshot
-		}
+	if snapshot, ok := snapshots[trioCodexLocalSource]; ok && len(snapshot.Items) > 0 {
+		selected[trioCodexLocalSource] = snapshot
 	}
 	return maxSnapshotDataUpdatedAt(selected)
 }
 
-func mockTrioPlatforms(device einkDevicePayload) []einkPlatform {
+func mockTrioPlatforms(device einkDevicePayload, antigravityAccounts ...[]string) []einkPlatform {
+	var configuredAG []string
+	if len(antigravityAccounts) > 0 {
+		configuredAG = antigravityAccounts[0]
+	}
+	accounts := dashboardAntigravityAccounts(configuredAG)
 	quota := func(account string, five, week int, fiveReset, weekReset string) einkQuotaRow {
-		row := einkQuotaRow{Account: account, Status: "--"}
+		row := einkQuotaRow{Account: account, Email: account, Status: "--"}
 		row.FiveHour = einkPercentCell{Percent: five, Text: formatPercentText(five), ResetShort: fiveReset}
 		row.Week = einkPercentCell{Percent: week, Text: formatPercentText(week), ResetShort: weekReset}
 		if five < 0 {
@@ -172,12 +192,30 @@ func mockTrioPlatforms(device einkDevicePayload) []einkPlatform {
 		}
 		return row
 	}
+	presets := []struct {
+		five      int
+		week      int
+		fiveReset string
+		weekReset string
+	}{
+		{97, 94, "04/24 21:31", "04/26 16:58"},
+		{88, 76, "04/24 22:10", "04/27 11:39"},
+	}
+	agRows := make([]einkQuotaRow, 0, len(accounts))
+	for i, email := range accounts {
+		preset := presets[i%len(presets)]
+		agRows = append(agRows, quota(email, preset.five, preset.week, preset.fiveReset, preset.weekReset))
+	}
+	if len(agRows) == 0 {
+		agRows = []einkQuotaRow{
+			quota("zwcycy@gmail.com", 97, 94, "04/24 21:31", "04/26 16:58"),
+			quota("cycyzg@gmail.com", 88, 76, "04/24 22:10", "04/27 11:39"),
+		}
+	}
 	return []einkPlatform{
-		{Key: "claude", Name: "Claude Pro", Today: "12.3M", TodayLabel: trioTokensLabel, UsageNote: trioWeekNote("88.1M"),
-			Rows: trioCompactRows([]einkQuotaRow{quota("cycyzg@gmail.com", 95, 83, "04/24 21:20", "04/26 15:00")})},
 		{Key: "codex", Name: "Codex", Today: device.Codex.DisplayValue, TodayLabel: trioTokensLabel, UsageNote: trioWeekNote(device.CodexWeek.DisplayValue),
 			Rows: trioCompactRows(device.CodexAccounts)},
 		{Key: "antigravity", Name: "Antigravity", Today: "287.4M", TodayLabel: trioTokensLabel, UsageNote: trioWeekNote("404.6M"),
-			Rows: trioCompactRows(markMissingFiveHour([]einkQuotaRow{quota("Gemini", 99, 68, "04/24 21:31", "04/26 16:58"), quota("Gemini 4 Argon", -1, 83, "--", "04/26 11:39")}))},
+			Rows: trioCompactRows(markMissingFiveHour(agRows))},
 	}
 }

@@ -81,55 +81,69 @@ func PrintLocalUsage(ctx context.Context, cfg Config, logger *slog.Logger, w io.
 }
 
 func collectLocalAntigravityItems(ctx context.Context, cfg AntigravityConfig) []model.DataItem {
-	client := NewAntigravityQuotaClient(cfg)
+	fetcher := NewAntigravityFetcher(cfg, nil)
 	now := time.Now()
 	fetchedAt := now.Unix()
 	var items []model.DataItem
 
-	if records, err := client.FetchUsageRecords(ctx); err == nil && len(records) > 0 {
-		local := now.In(model.ShanghaiLocation)
-		today, weekStart := model.UsageDates(local)
-		dayStart, _ := time.ParseInLocation("2006-01-02", today, model.ShanghaiLocation)
-		weekBegin, _ := time.ParseInLocation("2006-01-02", weekStart, model.ShanghaiLocation)
-		var dayTokens, weekTokens float64
-		for _, record := range records {
-			if record.At.Before(weekBegin) {
-				continue
+	if usageFetcher, ok := fetcher.(groupUsageFetcher); ok {
+		if records, err := usageFetcher.FetchUsageRecords(ctx); err == nil && len(records) > 0 {
+			local := now.In(model.ShanghaiLocation)
+			today, weekStart := model.UsageDates(local)
+			dayStart, _ := time.ParseInLocation("2006-01-02", today, model.ShanghaiLocation)
+			weekBegin, _ := time.ParseInLocation("2006-01-02", weekStart, model.ShanghaiLocation)
+			var dayTokens, weekTokens float64
+			for _, record := range records {
+				if record.At.Before(weekBegin) {
+					continue
+				}
+				weekTokens += record.Total
+				if !record.At.Before(dayStart) {
+					dayTokens += record.Total
+				}
 			}
-			weekTokens += record.Total
-			if !record.At.Before(dayStart) {
-				dayTokens += record.Total
-			}
+			items = append(items,
+				model.DataItem{
+					Source: antigravitySource, Category: "token_usage_product", Title: "Antigravity 今日 Token 用量",
+					Value: strconv.FormatFloat(dayTokens, 'f', -1, 64), FetchedAt: fetchedAt,
+					Extra: map[string]any{"scope": "product", "product": "antigravity", "start_date": today, "end_date": today, "timezone": "Asia/Shanghai"},
+				},
+				model.DataItem{
+					Source: antigravitySource, Category: "token_usage_product_week", Title: "Antigravity 本周 Token 用量",
+					Value: strconv.FormatFloat(weekTokens, 'f', -1, 64), FetchedAt: fetchedAt,
+					Extra: map[string]any{"product": "antigravity", "start_date": weekStart, "end_date": today, "timezone": "Asia/Shanghai"},
+				},
+			)
 		}
-		items = append(items,
-			model.DataItem{
-				Source: antigravitySource, Category: "token_usage_product", Title: "Antigravity 今日 Token 用量",
-				Value: strconv.FormatFloat(dayTokens, 'f', -1, 64), FetchedAt: fetchedAt,
-				Extra: map[string]any{"scope": "product", "product": "antigravity", "start_date": today, "end_date": today, "timezone": "Asia/Shanghai"},
-			},
-			model.DataItem{
-				Source: antigravitySource, Category: "token_usage_product_week", Title: "Antigravity 本周 Token 用量",
-				Value: strconv.FormatFloat(weekTokens, 'f', -1, 64), FetchedAt: fetchedAt,
-				Extra: map[string]any{"product": "antigravity", "start_date": weekStart, "end_date": today, "timezone": "Asia/Shanghai"},
-			},
-		)
 	}
-	if groups, err := client.FetchGroups(ctx); err == nil {
+	if groups, err := fetcher.FetchGroups(ctx); err == nil {
 		for _, group := range groups {
+			label := group.Name
+			if group.Email != "" {
+				label = group.Email + " / " + group.Name
+			}
 			if group.FiveHour.OK {
 				rem := max(0.0, 100.0-group.FiveHour.UsedPercent)
+				extra := map[string]any{"window": "5H", "used_percent": group.FiveHour.UsedPercent, "remaining_percent": rem, "reset_at": group.FiveHour.ResetAt, "quota_source": "agent_quota_summary", "group": group.Name}
+				if group.Email != "" {
+					extra["email"] = group.Email
+				}
 				items = append(items, model.DataItem{
-					Source: antigravitySource, Category: "quota", Title: fmt.Sprintf("账号 %s 5H 额度", group.Name),
+					Source: antigravitySource, Category: "quota", Title: fmt.Sprintf("账号 %s 5H 额度", label),
 					Value: fmt.Sprintf("%.0f%%", rem), FetchedAt: fetchedAt,
-					Extra: map[string]any{"window": "5H", "used_percent": group.FiveHour.UsedPercent, "remaining_percent": rem, "reset_at": group.FiveHour.ResetAt, "quota_source": "agent_quota_summary"},
+					Extra: extra,
 				})
 			}
 			if group.Week.OK {
 				rem := max(0.0, 100.0-group.Week.UsedPercent)
+				extra := map[string]any{"window": "Week", "used_percent": group.Week.UsedPercent, "remaining_percent": rem, "reset_at": group.Week.ResetAt, "quota_source": "agent_quota_summary", "group": group.Name}
+				if group.Email != "" {
+					extra["email"] = group.Email
+				}
 				items = append(items, model.DataItem{
-					Source: antigravitySource, Category: "quota", Title: fmt.Sprintf("账号 %s Week 额度", group.Name),
+					Source: antigravitySource, Category: "quota", Title: fmt.Sprintf("账号 %s Week 额度", label),
 					Value: fmt.Sprintf("%.0f%%", rem), FetchedAt: fetchedAt,
-					Extra: map[string]any{"window": "Week", "used_percent": group.Week.UsedPercent, "remaining_percent": rem, "reset_at": group.Week.ResetAt, "quota_source": "agent_quota_summary"},
+					Extra: extra,
 				})
 			}
 		}
@@ -164,7 +178,11 @@ func printSourceItems(w io.Writer, source string, items []model.DataItem) {
 			fmt.Fprintf(w, "  本周 Token 用量: %s  (%s ~ %s)\n", groupDigits(item.Value), formatExtraNumber(item.Extra["start_date"]), formatExtraNumber(item.Extra["end_date"]))
 		case item.Category == "quota" && hasWindowLabel(item.Extra):
 			window, _ := item.Extra["window"].(string)
-			line := fmt.Sprintf("  %s 额度剩余: %s", window, item.Value)
+			prefix := ""
+			if email, ok := item.Extra["email"].(string); ok && email != "" {
+				prefix = email + " "
+			}
+			line := fmt.Sprintf("  %s%s 额度剩余: %s", prefix, window, item.Value)
 			if source, ok := item.Extra["quota_source"].(string); ok && source != "" {
 				line += fmt.Sprintf("  [%s]", source)
 			}

@@ -70,6 +70,7 @@ type pushRequest struct {
 }
 
 type pushGroup struct {
+	Email    string           `json:"email,omitempty"`
 	Name     string           `json:"name"`
 	FiveHour *pushQuotaWindow `json:"five_hour,omitempty"`
 	Week     *pushQuotaWindow `json:"week,omitempty"`
@@ -135,7 +136,7 @@ func (c *Client) PushQuotaGroups(ctx context.Context, source string, groups []Qu
 		Records:      toPushRecords(records),
 	}
 	for _, group := range groups {
-		converted := pushGroup{Name: group.Name}
+		converted := pushGroup{Email: group.Email, Name: group.Name}
 		if group.FiveHour.OK {
 			converted.FiveHour = &pushQuotaWindow{UsedPercent: group.FiveHour.UsedPercent, ResetAt: group.FiveHour.ResetAt}
 		}

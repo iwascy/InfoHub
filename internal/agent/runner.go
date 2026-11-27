@@ -53,7 +53,7 @@ func NewRunner(cfg Config, version string, logger *slog.Logger) *Runner {
 		runner.quotaFetchers["codex_local"] = collector.NewCodexOnlineQuotaClient(cfg.CodexQuota, logger)
 	}
 	if cfg.Antigravity.Enabled {
-		runner.antigravity = NewAntigravityQuotaClient(cfg.Antigravity)
+		runner.antigravity = NewAntigravityFetcher(cfg.Antigravity, logger)
 	}
 	return runner
 }

@@ -222,3 +222,31 @@ func TestAntigravityCollectorGroups(t *testing.T) {
 		t.Fatalf("items = %v", got)
 	}
 }
+
+func TestAntigravityCollectorMultiAccountEmails(t *testing.T) {
+	dataStore := newRemoteTestStore(t)
+	now := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
+	if err := dataStore.ReplaceAgentQuotaGroups("mbp", AntigravitySourcePrefix, []store.AgentQuotaObservation{
+		{Source: FormatAntigravityObservationSource("zwcycy@gmail.com", "Gemini Models"), Quota5hUsed: 3, Quota5hReset: "2026-11-27T11:00:00Z", QuotaWeekUsed: 6, QuotaWeekReset: "2026-12-03T07:00:00Z", ObservedAt: now},
+		{Source: FormatAntigravityObservationSource("cycyzg@gmail.com", "Gemini Models"), Quota5hUsed: 20, Quota5hReset: "2026-11-27T12:00:00Z", QuotaWeekUsed: 45, QuotaWeekReset: "2026-12-04T07:00:00Z", ObservedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	collector := NewAntigravityCollector(config.AntigravityConfig{StaleSeconds: 1800}, dataStore)
+	collector.now = func() time.Time { return now }
+	items, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("expected 4 quota items for 2 accounts, got %d: %+v", len(items), items)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, stringFromExtra(item.Extra, "email")+"|"+item.Title+"="+item.Value)
+	}
+	want := "cycyzg@gmail.com|账号 cycyzg@gmail.com 5H 额度=80%,cycyzg@gmail.com|账号 cycyzg@gmail.com Week 额度=55%,zwcycy@gmail.com|账号 zwcycy@gmail.com 5H 额度=97%,zwcycy@gmail.com|账号 zwcycy@gmail.com Week 额度=94%"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("items = %s", strings.Join(got, ","))
+	}
+}
