@@ -63,10 +63,14 @@ func withIngestAuth(next http.Handler, token string) http.Handler {
 	})
 }
 
+// withDashboardAccess enforces token auth on dashboard endpoints.
+// 推荐通过 Authorization: Bearer <token> 或 X-Dashboard-Token Header 传参，
+// 避免 token 泄露在 URL/日志中；Query 参数 ?token= 仅作 E-Ink 硬件兼容保留。
 func withDashboardAccess(next http.Handler, authToken string, dashboardToken string) http.Handler {
 	authToken = strings.TrimSpace(authToken)
 	dashboardToken = strings.TrimSpace(dashboardToken)
 	expectedAuth := "Bearer " + authToken
+	expectedDashboardBearer := "Bearer " + dashboardToken
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if authToken == "" && dashboardToken == "" {
@@ -74,11 +78,22 @@ func withDashboardAccess(next http.Handler, authToken string, dashboardToken str
 			return
 		}
 
-		if authToken != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expectedAuth)) == 1 {
+		// 优先从 Header 读取凭据（Authorization: Bearer 或 X-Dashboard-Token）
+		authHeader := r.Header.Get("Authorization")
+		if authToken != "" && subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedAuth)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if dashboardToken != "" && subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedDashboardBearer)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if dashboardToken != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Dashboard-Token")), []byte(dashboardToken)) == 1 {
 			next.ServeHTTP(w, r)
 			return
 		}
 
+		// 兼容 E-Ink 设备通过 URL Query 参数传入 ?token=
 		if dashboardToken != "" && subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(dashboardToken)) == 1 {
 			next.ServeHTTP(w, r)
 			return

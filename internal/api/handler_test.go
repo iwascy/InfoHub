@@ -99,7 +99,7 @@ func TestEInkDashboardRendersCustomLayout(t *testing.T) {
 	items := sub2apiDashboardItems()
 	for _, item := range items {
 		if item.Category == "quota" {
-			item.Extra["email"] = "cycyzg@gmail.com"
+			item.Extra["email"] = "qqcyan@gmail.com"
 		}
 	}
 	mustSaveSnapshot(t, dataStore, "sub2api", items)
@@ -121,7 +121,6 @@ func TestEInkDashboardRendersCustomLayout(t *testing.T) {
 		"5H 剩余额度",
 		"Week 剩余额度",
 		"54.5M",
-		"cycyzg@gmail.com",
 		"qqcyan@gmail.com",
 		"刷新 600s",
 		"56%",
@@ -176,6 +175,28 @@ func TestDashboardRouteUsesDedicatedToken(t *testing.T) {
 
 	t.Run("accepts dedicated dashboard token for device json", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/dashboard/eink/device.json?token=view-token", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected status code: %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("accepts dedicated dashboard token via Authorization Bearer header", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/dashboard/eink.json", nil)
+		req.Header.Set("Authorization", "Bearer view-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected status code: %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("accepts dedicated dashboard token via X-Dashboard-Token header", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/dashboard/eink.json", nil)
+		req.Header.Set("X-Dashboard-Token", "view-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 

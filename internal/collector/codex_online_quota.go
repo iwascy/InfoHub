@@ -3,6 +3,7 @@ package collector
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"infohub/internal/config"
+	"infohub/internal/localscan"
 )
 
 const (
@@ -79,6 +81,7 @@ type codexOnlineQuotaResult struct {
 type codexOnlineAuth struct {
 	accessToken string
 	accountID   string
+	email       string
 	lastRefresh string
 }
 
@@ -226,6 +229,9 @@ func (c *CodexOnlineQuotaClient) FetchRateLimits(ctx context.Context) (localRate
 				}
 				return localRateLimits{}, false, err
 			}
+			if strings.TrimSpace(limits.Email) == "" {
+				limits.Email = auth.email
+			}
 			c.rememberSuccessPath(path)
 			c.storeResult(now, limits)
 			c.setStatus(codexOnlineQuotaStatusOK)
@@ -338,6 +344,7 @@ func (c *CodexOnlineQuotaClient) readAuth() (codexOnlineAuth, bool) {
 	auth := codexOnlineAuth{
 		accessToken: strings.TrimSpace(payload.Tokens.AccessToken),
 		accountID:   strings.TrimSpace(payload.Tokens.AccountID),
+		email:       extractCodexJWTEmail(payload.Tokens.IDToken),
 		lastRefresh: strings.TrimSpace(stringify(payload.LastRefresh)),
 	}
 	if auth.accessToken == "" || auth.accountID == "" {
@@ -373,17 +380,48 @@ func parseCodexOnlineRateLimits(payload any) (localRateLimits, bool) {
 	if !ok {
 		return localRateLimits{}, false
 	}
-	primaryKey, secondaryKey := "primary", "secondary"
-	if _, ok := rateLimits["primary_window"]; ok {
-		if _, ok := rateLimits["secondary_window"]; ok {
-			primaryKey, secondaryKey = "primary_window", "secondary_window"
+	limits := localscan.ExtractCodexRateLimitsMap(rateLimits)
+	limits.Email = findCodexOnlineEmail(payload, 0)
+	return limits, limits.HasAny()
+}
+
+func findCodexOnlineEmail(value any, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	record, ok := value.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if email := strings.ToLower(strings.TrimSpace(firstNestedString(record, "email", "account.email", "user.email"))); email != "" {
+		return email
+	}
+	for _, key := range []string{"data", "payload", "result", "response"} {
+		if nested, ok := record[key]; ok {
+			if email := findCodexOnlineEmail(nested, depth+1); email != "" {
+				return email
+			}
 		}
 	}
-	limits := localRateLimits{
-		FiveHour: extractCodexRateLimit(rateLimits, primaryKey),
-		Week:     extractCodexRateLimit(rateLimits, secondaryKey),
+	return ""
+}
+
+func extractCodexJWTEmail(rawToken string) string {
+	parts := strings.Split(strings.TrimSpace(rawToken), ".")
+	if len(parts) != 3 {
+		return ""
 	}
-	return limits, limits.HasAny()
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(decoded, &claims); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(claims.Email))
 }
 
 func findCodexOnlineRateLimitsMap(value any, depth int) (map[string]any, bool) {
@@ -411,13 +449,8 @@ func findCodexOnlineRateLimitsMap(value any, depth int) (map[string]any, bool) {
 }
 
 func hasCodexRateLimitWindows(record map[string]any) bool {
-	if _, p := record["primary"]; p {
-		if _, s := record["secondary"]; s {
-			return true
-		}
-	}
-	if _, p := record["primary_window"]; p {
-		if _, s := record["secondary_window"]; s {
+	for _, key := range []string{"primary", "secondary", "primary_window", "secondary_window"} {
+		if _, ok := record[key]; ok {
 			return true
 		}
 	}

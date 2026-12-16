@@ -37,7 +37,7 @@ func PrintLocalUsage(ctx context.Context, cfg Config, logger *slog.Logger, w io.
 		} else {
 			localCollector = collector.NewCodexLocalCollector(localCfg, logger)
 			if cfg.CodexQuota.Enabled {
-				localCollector.SetCodexOnlineQuotaClient(collector.NewCodexOnlineQuotaClient(cfg.CodexQuota, logger))
+				localCollector.SetCodexQuotaFetcher(NewCodexQuotaClient(cfg.CodexQuota, logger))
 			}
 		}
 

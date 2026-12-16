@@ -162,10 +162,66 @@ func extractCodexRateLimits(record map[string]any) RateLimits {
 	if !ok {
 		return RateLimits{}
 	}
-	return RateLimits{
-		FiveHour: ExtractCodexRateLimit(rateLimits, "primary"),
-		Week:     ExtractCodexRateLimit(rateLimits, "secondary"),
+	return ExtractCodexRateLimitsMap(rateLimits)
+}
+
+// ExtractCodexRateLimitsMap 解析 Codex 限额对象，优先依据窗口时长区分 5H（<=24h）与周限额（>24h），
+// 解决 Pro 套餐单周窗口放在 primary 槽位时被误判为 5H 的问题；无时长字段时回退兼容旧的 primary/secondary 映射。
+func ExtractCodexRateLimitsMap(rateLimits map[string]any) RateLimits {
+	if len(rateLimits) == 0 {
+		return RateLimits{}
 	}
+	primaryKey, secondaryKey := "primary", "secondary"
+	if _, hasPrimary := rateLimits["primary_window"]; hasPrimary {
+		primaryKey, secondaryKey = "primary_window", "secondary_window"
+	} else if _, hasSecondary := rateLimits["secondary_window"]; hasSecondary {
+		if _, hasOldPrimary := rateLimits["primary"]; !hasOldPrimary {
+			primaryKey, secondaryKey = "primary_window", "secondary_window"
+		}
+	}
+
+	var result RateLimits
+	assignWindow := func(key string, defaultSlot string) {
+		limit, ok := NestedMap(rateLimits, key)
+		if !ok {
+			return
+		}
+		obs := ExtractCodexRateLimit(rateLimits, key)
+		if !obs.OK {
+			return
+		}
+		slot := classifyCodexRateLimitWindow(limit, defaultSlot)
+		switch slot {
+		case "5H":
+			if !result.FiveHour.OK {
+				result.FiveHour = obs
+			}
+		case "Week":
+			if !result.Week.OK {
+				result.Week = obs
+			}
+		}
+	}
+
+	assignWindow(primaryKey, "5H")
+	assignWindow(secondaryKey, "Week")
+	return result
+}
+
+func classifyCodexRateLimitWindow(limit map[string]any, fallback string) string {
+	if mins := FirstNumber(limit, "window_minutes", "windowDurationMins", "window_duration_mins"); mins > 0 {
+		if mins > 24*60 {
+			return "Week"
+		}
+		return "5H"
+	}
+	if secs := FirstNumber(limit, "limit_window_seconds", "window_seconds", "limitWindowSeconds"); secs > 0 {
+		if secs > 24*3600 {
+			return "Week"
+		}
+		return "5H"
+	}
+	return fallback
 }
 
 // ExtractCodexRateLimit parses one Codex rate-limit window object (also used
@@ -177,6 +233,9 @@ func ExtractCodexRateLimit(rateLimits map[string]any, key string) QuotaObservati
 	}
 	used, ok := FloatValue(limit["used_percent"])
 	if !ok {
+		used, ok = FloatValue(limit["usedPercent"])
+	}
+	if !ok {
 		return QuotaObservation{}
 	}
 	observation := QuotaObservation{
@@ -184,10 +243,11 @@ func ExtractCodexRateLimit(rateLimits map[string]any, key string) QuotaObservati
 		UsedPercent: used,
 	}
 	var resetVal any
-	if v, present := limit["resets_at"]; present && v != nil {
-		resetVal = v
-	} else if v, present := limit["reset_at"]; present && v != nil {
-		resetVal = v
+	for _, field := range []string{"resets_at", "reset_at", "resetsAt", "resetAt"} {
+		if v, present := limit[field]; present && v != nil {
+			resetVal = v
+			break
+		}
 	}
 	if reset, ok := ParseEventTime(resetVal); ok {
 		observation.ResetAt = reset.Format(time.RFC3339)

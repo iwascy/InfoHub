@@ -324,10 +324,27 @@ func (b agySwitchTokenBucket) total() float64 {
 	return b.InputTokens + b.OutputTokens + b.CachedTokens
 }
 
-// FetchUsageRecords reads per-day token totals from AntiGravity Switch's
-// read-only CLI (`agy-switch stats --json`). When the CLI is not installed, it
-// returns nil, nil so OAuth-only setups keep working without warnings.
+// FetchUsageRecords 汇总读取 AntiGravity Switch（原生客户端）与 T3 Code 本地会话的每日 Token 消耗，
+// 统一归入 antigravity 数据源上报给服务端进行聚合统计。
 func (c *AntigravityQuotaClient) FetchUsageRecords(ctx context.Context) ([]store.LocalUsageRecord, error) {
+	switchRecords, switchErr := c.fetchSwitchUsageRecords(ctx)
+	t3Records, t3Err := c.fetchT3UsageRecords(ctx)
+
+	records := make([]store.LocalUsageRecord, 0, len(switchRecords)+len(t3Records))
+	records = append(records, switchRecords...)
+	records = append(records, t3Records...)
+	if len(records) > 0 {
+		return records, nil
+	}
+	if switchErr != nil {
+		return nil, switchErr
+	}
+	return nil, t3Err
+}
+
+// fetchSwitchUsageRecords 通过只读 CLI（`agy-switch stats --json`）读取原生客户端每日 Token 汇总；
+// 未安装该 CLI 时返回 nil, nil，不影响 OAuth 额度与 T3 Code 用量采集。
+func (c *AntigravityQuotaClient) fetchSwitchUsageRecords(ctx context.Context) ([]store.LocalUsageRecord, error) {
 	output, err := c.execSwitch(ctx, "stats", "--json")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -381,8 +398,12 @@ func (c *AntigravityQuotaClient) FetchUsageRecords(ctx context.Context) ([]store
 }
 
 func switchUsageRecord(date string, at time.Time, bucket agySwitchTokenBucket) store.LocalUsageRecord {
+	return dailyAntigravityUsageRecord("agy-switch", date, at, bucket)
+}
+
+func dailyAntigravityUsageRecord(prefix, date string, at time.Time, bucket agySwitchTokenBucket) store.LocalUsageRecord {
 	return store.LocalUsageRecord{
-		FilePath:      "agy-switch:" + date,
+		FilePath:      prefix + ":" + date,
 		ByteOffset:    0,
 		At:            at,
 		Input:         bucket.InputTokens,

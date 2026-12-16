@@ -108,6 +108,40 @@ func TestCodexOnlineQuotaClientWhamSchema(t *testing.T) {
 	}
 }
 
+func TestCodexOnlineQuotaClientWhamWeeklyOnlyAndEmail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"email": "qqcyan@gmail.com",
+			"plan_type": "pro",
+			"rate_limit": {
+				"primary_window": {
+					"used_percent": 4,
+					"limit_window_seconds": 604800,
+					"reset_at": 1797922615
+				},
+				"secondary_window": null
+			}
+		}`))
+	}))
+	defer server.Close()
+
+	client := newTestCodexOnlineQuotaClient(t, server.URL, writeTestCodexAuth(t, t.TempDir()))
+	limits, ok, err := client.FetchRateLimits(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("fetch ok=%v err=%v", ok, err)
+	}
+	if limits.Email != "qqcyan@gmail.com" {
+		t.Fatalf("email = %q, want qqcyan@gmail.com", limits.Email)
+	}
+	if limits.FiveHour.OK {
+		t.Fatalf("weekly-only primary_window must not populate 5H: %+v", limits.FiveHour)
+	}
+	if !limits.Week.OK || limits.Week.UsedPercent != 4 || limits.Week.ResetAt == "" {
+		t.Fatalf("unexpected weekly limit: %+v", limits.Week)
+	}
+}
+
 func TestCodexOnlineQuotaClientPathFallback(t *testing.T) {
 	var firstPathHits int32
 	var fallbackHits int32

@@ -196,3 +196,53 @@ func TestBuiltinModeWithStoreFallsBackToIngestedRecordsAndEmitsProductUsage(t *t
 		t.Fatalf("codex week product usage = %s, want 4600000", got)
 	}
 }
+
+func TestCodexRemoteModeUsesAccountEmailAndWeeklyOnlyQuota(t *testing.T) {
+	dataStore := newRemoteTestStore(t)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	if err := dataStore.SaveIngestedUsage("mbp", "codex_local", nil, []store.LocalUsageRecord{
+		{
+			FilePath: "/mbp/rollout.jsonl", ByteOffset: 0, At: now.Add(-time.Hour),
+			Model: "gpt-5-codex", Input: 1000000, Output: 200000,
+			Quota5hUsed: -1, QuotaWeekUsed: 4, QuotaWeekReset: now.Add(96 * time.Hour).Format(time.RFC3339),
+		},
+	}); err != nil {
+		t.Fatalf("SaveIngestedUsage: %v", err)
+	}
+	obs := store.AgentQuotaObservation{
+		Machine:        "mbp",
+		Source:         FormatCodexAccountObservationSource("qqcyan@gmail.com"),
+		Quota5hUsed:    -1,
+		QuotaWeekUsed:  12,
+		QuotaWeekReset: now.Add(96 * time.Hour).Format(time.RFC3339),
+		ObservedAt:     now.Add(-5 * time.Minute),
+	}
+	if err := dataStore.ReplaceAgentQuotaGroups("mbp", CodexAccountSourcePrefix, []store.AgentQuotaObservation{obs}); err != nil {
+		t.Fatalf("ReplaceAgentQuotaGroups: %v", err)
+	}
+
+	collector := NewCodexLocalCollector(config.LocalCollectorConfig{Mode: "remote"}, nil)
+	collector.now = func() time.Time { return now }
+	collector.SetStore(dataStore)
+	fetcher := NewStoreQuotaFetcher(dataStore, "codex_local", 30*time.Minute)
+	fetcher.now = func() time.Time { return now }
+	collector.SetCodexQuotaFetcher(fetcher)
+
+	items, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatalf("collect failed: %v", err)
+	}
+	weekItem := mustFindItem(t, items, "账号 qqcyan@gmail.com Week 额度")
+	if weekItem.Value != "88%" {
+		t.Fatalf("expected newer agent observation 88%%, got %s", weekItem.Value)
+	}
+	if got := weekItem.Extra["email"]; got != "qqcyan@gmail.com" {
+		t.Fatalf("email = %v", got)
+	}
+	for _, item := range items {
+		if item.Category == "quota" && item.Extra["window"] == "5H" {
+			t.Fatalf("weekly-only codex account must not emit synthetic 5H quota item: %+v", item)
+		}
+	}
+}

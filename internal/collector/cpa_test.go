@@ -250,3 +250,31 @@ func TestAntigravityCollectorMultiAccountEmails(t *testing.T) {
 		t.Fatalf("items = %s", strings.Join(got, ","))
 	}
 }
+
+func TestAntigravityCollectorSumsSwitchAndT3UsageRecords(t *testing.T) {
+	dataStore := newRemoteTestStore(t)
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	if err := dataStore.SaveIngestedUsage("mbp", "antigravity", nil, []store.LocalUsageRecord{
+		{FilePath: "agy-switch:2026-12-07", At: time.Date(2026, 12, 7, 0, 0, 0, 0, model.ShanghaiLocation), Total: 88000000, Quota5hUsed: -1, QuotaWeekUsed: -1},
+		{FilePath: "t3-antigravity:2026-12-07", At: time.Date(2026, 12, 7, 0, 0, 0, 0, model.ShanghaiLocation), Total: 12000000, Quota5hUsed: -1, QuotaWeekUsed: -1},
+		{FilePath: "agy-switch:2026-12-08", At: time.Date(2026, 12, 8, 0, 0, 0, 0, model.ShanghaiLocation), Total: 10000000, Quota5hUsed: -1, QuotaWeekUsed: -1},
+		{FilePath: "t3-antigravity:2026-12-08", At: time.Date(2026, 12, 8, 0, 0, 0, 0, model.ShanghaiLocation), Total: 68500000, Quota5hUsed: -1, QuotaWeekUsed: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	collector := NewAntigravityCollector(config.AntigravityConfig{StaleSeconds: 1800}, dataStore)
+	collector.now = func() time.Time { return now }
+	items, err := collector.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, item.Title+"="+item.Value)
+	}
+	want := "Antigravity 今日 Token 用量=78500000,Antigravity 本周 Token 用量=178500000"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("items = %v, want %s", got, want)
+	}
+}

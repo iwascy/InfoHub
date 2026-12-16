@@ -29,7 +29,7 @@ func dashboardErrorStatus(err error) int {
 
 func dashboardAccounts(accounts []string) []string {
 	if accounts == nil {
-		return []string{"cycyzg@gmail.com", "qqcyan@gmail.com"}
+		return []string{"qqcyan@gmail.com"}
 	}
 	return accounts
 }

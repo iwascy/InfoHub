@@ -55,6 +55,7 @@ type pushQuotaWindow struct {
 }
 
 type pushQuota struct {
+	Email    string           `json:"email,omitempty"`
 	FiveHour *pushQuotaWindow `json:"five_hour,omitempty"`
 	Week     *pushQuotaWindow `json:"week,omitempty"`
 }
@@ -87,7 +88,9 @@ func (c *Client) PushUsage(ctx context.Context, source string, resetFiles []stri
 		Records:      toPushRecords(records),
 	}
 	if quota != nil {
-		converted := pushQuota{}
+		converted := pushQuota{
+			Email: strings.ToLower(strings.TrimSpace(quota.Email)),
+		}
 		if quota.FiveHour.OK {
 			converted.FiveHour = &pushQuotaWindow{UsedPercent: quota.FiveHour.UsedPercent, ResetAt: quota.FiveHour.ResetAt}
 		}

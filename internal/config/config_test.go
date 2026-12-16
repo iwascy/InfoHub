@@ -275,3 +275,54 @@ collectors:
 		t.Fatalf("unexpected remote_quota_stale_seconds default: %d", cfg.Collectors.ClaudeLocal.RemoteQuotaStaleSeconds)
 	}
 }
+
+func TestServerAddressDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("SERVER_HOST", "")
+	t.Setenv("HOST", "")
+
+	configPath := writeTempConfig(t, `
+server:
+  port: 9090
+`)
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config failed: %v", err)
+	}
+	if cfg.Server.Host != "127.0.0.1" {
+		t.Fatalf("expected default host 127.0.0.1, got %q", cfg.Server.Host)
+	}
+	if got := cfg.Server.Address(); got != "127.0.0.1:9090" {
+		t.Fatalf("unexpected address: %q", got)
+	}
+
+	t.Setenv("HOST", "0.0.0.0")
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatalf("load config failed: %v", err)
+	}
+	if got := cfg.Server.Address(); got != "0.0.0.0:9090" {
+		t.Fatalf("expected HOST env override, got %q", got)
+	}
+
+	t.Setenv("SERVER_HOST", "::1")
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatalf("load config failed: %v", err)
+	}
+	if got := cfg.Server.Address(); got != "[::1]:9090" {
+		t.Fatalf("expected SERVER_HOST env override with IPv6 join, got %q", got)
+	}
+
+	yamlHostPath := writeTempConfig(t, `
+server:
+  host: "10.0.0.5"
+  port: 8081
+`)
+	cfg, err = Load(yamlHostPath)
+	if err != nil {
+		t.Fatalf("load config failed: %v", err)
+	}
+	if got := cfg.Server.Address(); got != "10.0.0.5:8081" {
+		t.Fatalf("expected yaml host override, got %q", got)
+	}
+}

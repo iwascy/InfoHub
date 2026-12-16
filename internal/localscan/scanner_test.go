@@ -392,6 +392,42 @@ func TestCodexScannerSkipsDuplicateTokenUsageRecord(t *testing.T) {
 	}
 }
 
+func TestCodexExtractWeeklyOnlyPrimaryWindow(t *testing.T) {
+	payload := normalizeJSON(t, map[string]any{
+		"timestamp": "2026-12-16T07:56:26.681Z",
+		"type":      "event_msg",
+		"payload": map[string]any{
+			"type": "token_count",
+			"info": map[string]any{
+				"last_token_usage": map[string]any{
+					"input_tokens":  100,
+					"output_tokens": 20,
+					"total_tokens":  120,
+				},
+			},
+			"rate_limits": map[string]any{
+				"limit_id": "codex",
+				"primary": map[string]any{
+					"used_percent":   4.0,
+					"window_minutes": 10080,
+					"resets_at":      1797922616,
+				},
+				"secondary": nil,
+			},
+		},
+	})
+	event, ok := ExtractEvent(SourceCodex, payload)
+	if !ok {
+		t.Fatal("expected codex event")
+	}
+	if event.Quota.FiveHour.OK {
+		t.Fatalf("10080-minute primary window must not be classified as 5H: %+v", event.Quota.FiveHour)
+	}
+	if !event.Quota.Week.OK || event.Quota.Week.UsedPercent != 4 || event.Quota.Week.ResetAt == "" {
+		t.Fatalf("expected 10080-minute primary window in Week slot, got %+v", event.Quota.Week)
+	}
+}
+
 // normalizeJSON round-trips through encoding/json so numbers arrive as
 // json.Number, matching what the scanner's decoder produces.
 func normalizeJSON(t *testing.T, value any) any {

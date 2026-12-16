@@ -12,7 +12,7 @@ const (
 	SourceCodex  = "codex_local"
 
 	claudeParserVersion = 2
-	codexParserVersion  = 3
+	codexParserVersion  = 4
 )
 
 // ParserVersion reports the JSONL parser version for a local usage source.
@@ -50,8 +50,10 @@ type QuotaObservation struct {
 }
 
 type RateLimits struct {
-	FiveHour QuotaObservation
-	Week     QuotaObservation
+	Email      string
+	ObservedAt time.Time
+	FiveHour   QuotaObservation
+	Week       QuotaObservation
 }
 
 func (q RateLimits) HasAny() bool {

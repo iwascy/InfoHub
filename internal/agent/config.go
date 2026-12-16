@@ -16,6 +16,7 @@ const (
 	defaultIntervalSeconds         = 120
 	defaultPushTimeout             = 15
 	defaultClaudeQuotaTime         = 8
+	defaultCodexQuotaTime          = 15
 	defaultAntigravityQuotaSeconds = 1200
 )
 
@@ -39,12 +40,14 @@ type AntigravityAccountConfig struct {
 
 // AntigravityConfig 控制 Antigravity 额度分组与本地 Token 用量的采集配置。
 type AntigravityConfig struct {
-	Enabled        bool                       `yaml:"enabled"`
-	Email          string                     `yaml:"email"`
-	TokenPath      string                     `yaml:"token_path"`
-	Accounts       []AntigravityAccountConfig `yaml:"accounts"`
-	SwitchCLIPath  string                     `yaml:"switch_cli_path"`
-	TimeoutSeconds int                        `yaml:"timeout_seconds"`
+	Enabled       bool                       `yaml:"enabled"`
+	Email         string                     `yaml:"email"`
+	TokenPath     string                     `yaml:"token_path"`
+	Accounts      []AntigravityAccountConfig `yaml:"accounts"`
+	SwitchCLIPath string                     `yaml:"switch_cli_path"`
+	// T3Paths 指定 T3 Code 中 Antigravity 会话根目录，按日统计 transcript.jsonl 并与 Antigravity 汇总上报。
+	T3Paths        []string `yaml:"t3_paths"`
+	TimeoutSeconds int      `yaml:"timeout_seconds"`
 	// QuotaIntervalSeconds 限制在线请求 retrieveUserQuotaSummary 的最小间隔（秒），
 	// 窗口期内直接复用内存缓存，避免高频调用触发上游风控。
 	QuotaIntervalSeconds int `yaml:"quota_interval_seconds"`
@@ -260,13 +263,19 @@ func (c *Config) applyDefaults() {
 		c.ClaudeQuota.TimeoutSeconds = defaultClaudeQuotaTime
 	}
 	if c.CodexQuota.TimeoutSeconds == 0 {
-		c.CodexQuota.TimeoutSeconds = defaultClaudeQuotaTime
+		c.CodexQuota.TimeoutSeconds = defaultCodexQuotaTime
+	}
+	if c.CodexQuota.QuotaIntervalSeconds == 0 {
+		c.CodexQuota.QuotaIntervalSeconds = defaultCodexQuotaIntervalSeconds
 	}
 	if c.Antigravity.TokenPath == "" {
 		c.Antigravity.TokenPath = defaultLegacyAntigravityTokenPath
 	}
 	if c.Antigravity.SwitchCLIPath == "" {
 		c.Antigravity.SwitchCLIPath = "/Applications/AntiGravity Switch.app/Contents/MacOS/agy-switch"
+	}
+	if len(c.Antigravity.T3Paths) == 0 {
+		c.Antigravity.T3Paths = []string{"${HOME}/.t3/userdata/providers/antigravity"}
 	}
 	if c.Antigravity.TimeoutSeconds == 0 {
 		c.Antigravity.TimeoutSeconds = defaultClaudeQuotaTime

@@ -11,6 +11,7 @@ substitutions:
   battery_wake_interval_minutes: "30"
   low_battery_wake_interval_minutes: "120"
   battery_awake_timeout: 60s
+  ota_awake_timeout: 5min
   battery_sensor_update_interval: 2min
   power_profile_update_interval: 5min
   time_zone: Asia/Shanghai
@@ -28,9 +29,14 @@ esphome:
       then:
         - output.turn_on: bsp_battery_enable
         - lambda: |-
+            gpio_hold_dis(GPIO_NUM_5);
             esp_sleep_wakeup_cause_t wakeup_cause = esp_sleep_get_wakeup_cause();
-            if (wakeup_cause == ESP_SLEEP_WAKEUP_EXT0 ||
-                wakeup_cause == ESP_SLEEP_WAKEUP_EXT1 ||
+            if (wakeup_cause == ESP_SLEEP_WAKEUP_EXT1) {
+              id(ota_hold_awake) = true;
+              id(manual_wake_refresh_requested) = true;
+              id(force_full_refresh_requested) = true;
+              ESP_LOGI("power_profile", "left button (GPIO5) OTA wake detected, staying awake for wireless OTA");
+            } else if (wakeup_cause == ESP_SLEEP_WAKEUP_EXT0 ||
                 wakeup_cause == ESP_SLEEP_WAKEUP_GPIO) {
               id(manual_wake_refresh_requested) = true;
               id(force_full_refresh_requested) = true;
@@ -43,7 +49,13 @@ esphome:
         - component.update: battery_voltage
         - component.update: battery_level
         - output.turn_off: bsp_battery_enable
-        - script.execute: battery_awake_watchdog
+        - if:
+            condition:
+              lambda: return id(ota_hold_awake);
+            then:
+              - script.execute: ota_awake_watchdog
+            else:
+              - script.execute: battery_awake_watchdog
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -104,7 +116,7 @@ font:
     size: 54
     glyphsets: &infohub_font_glyphsets
       - GF_Latin_Kernel
-    glyphs: &infohub_font_glyphs '：刷新时间状态等待首次拉取数据解析失败请求成本启用告警总量今日合计余仅正常关注充足最佳耗尽重置暂无同步与系统概览配额显示按键周期点急低电消明细订阅度插高实检测中池夜静默省已账户可未设平台月监控剩当号个小每更知前采集登录需限流端异离线至一近供分型提模比百不'
+    glyphs: &infohub_font_glyphs '：刷新时间状态等待首次拉取数据解析失败请求成本启用告警总量今日合计余仅正常关注充足最佳耗尽重置暂无同步与系统概览配额显示按键周期点急低电消明细订阅度插高实检测中池夜静默省已账户可未设平台月监控剩当号个小每更知前采集登录需限流端异离线至一近供分型提模比百不项偏累窗口制'
   - file: "gfonts://Noto+Sans+SC@700"
     id: font_header
     size: 24
@@ -183,6 +195,12 @@ font:
     glyphsets: *infohub_font_glyphsets
     glyphs: *infohub_font_glyphs
   - file: "gfonts://Noto+Sans+SC@800"
+    id: trio_font_hero
+    size: 40
+    bpp: 1
+    glyphsets: *infohub_font_glyphsets
+    glyphs: *infohub_font_glyphs
+  - file: "gfonts://Noto+Sans+SC@800"
     id: trio_font_number
     size: 32
     bpp: 1
@@ -197,6 +215,12 @@ font:
   - file: "gfonts://Noto+Sans+SC@800"
     id: trio_font_xs
     size: 13
+    bpp: 1
+    glyphsets: *infohub_font_glyphsets
+    glyphs: *infohub_font_glyphs
+  - file: "gfonts://Noto+Sans+SC@800"
+    id: trio_font_micro
+    size: 12
     bpp: 1
     glyphsets: *infohub_font_glyphsets
     glyphs: *infohub_font_glyphs
@@ -235,6 +259,10 @@ globals:
     restore_value: no
     initial_value: 'false'
   - id: manual_wake_refresh_requested
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: ota_hold_awake
     type: bool
     restore_value: no
     initial_value: 'false'
@@ -349,6 +377,10 @@ text_sensor:
         return {"插电高实时"};
       }
 
+      if (id(ota_hold_awake)) {
+        return {"OTA长唤醒"};
+      }
+
       auto now = id(sntp_clock).now();
       if (now.is_valid() &&
           (now.hour >= ${battery_quiet_start_hour} || now.hour < ${battery_quiet_end_hour})) {
@@ -368,9 +400,13 @@ time:
         then:
           - if:
               condition:
-                lambda: return id(battery_sample_ready) && !id(external_power_connected);
+                lambda: return id(battery_sample_ready) && !id(external_power_connected) && !id(ota_hold_awake);
               then:
                 - logger.log: "battery quiet hours started, entering deep sleep"
+                - lambda: |-
+                    gpio_sleep_set_pull_mode(GPIO_NUM_5, GPIO_PULLUP_ONLY);
+                    gpio_sleep_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT);
+                    gpio_hold_en(GPIO_NUM_5);
                 - deep_sleep.enter:
                     id: quiet_hours_sleep
                     until: "10:00:00"
@@ -383,12 +419,21 @@ time:
 
 deep_sleep:
   id: quiet_hours_sleep
+  # 荧光绿刷新键（KEY0 / GPIO3，EXT0）负责常规快速唤醒刷新并立即休眠；
+  # 最左白键（KEY2 / GPIO5，EXT1）负责长唤醒模式（保持 5 分钟不休眠），方便无线 OTA。
   wakeup_pin:
-    number: GPIO4
+    number: GPIO3
     mode: INPUT_PULLUP
     inverted: true
     allow_other_uses: true
   wakeup_pin_mode: INVERT_WAKEUP
+  esp32_ext1_wakeup:
+    pins:
+      - number: GPIO5
+        mode: INPUT_PULLUP
+        inverted: true
+        allow_other_uses: true
+    mode: ANY_LOW
 
 spi:
   clk_pin: GPIO7
@@ -409,10 +454,14 @@ script:
     then:
       - if:
           condition:
-            lambda: return id(battery_sample_ready) && !id(external_power_connected);
+            lambda: return id(battery_sample_ready) && !id(external_power_connected) && !id(ota_hold_awake);
           then:
             - output.turn_off: bsp_battery_enable
-            - lambda: id(manual_wake_refresh_requested) = false;
+            - lambda: |-
+                id(manual_wake_refresh_requested) = false;
+                gpio_sleep_set_pull_mode(GPIO_NUM_5, GPIO_PULLUP_ONLY);
+                gpio_sleep_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT);
+                gpio_hold_en(GPIO_NUM_5);
             - if:
                 condition:
                   lambda: |-
@@ -451,9 +500,22 @@ script:
       - delay: ${battery_awake_timeout}
       - if:
           condition:
-            lambda: return id(battery_sample_ready) && !id(external_power_connected);
+            lambda: return id(battery_sample_ready) && !id(external_power_connected) && !id(ota_hold_awake);
           then:
             - logger.log: "battery awake timeout reached, forcing deep sleep"
+            - script.execute: enter_battery_sleep
+
+  - id: ota_awake_watchdog
+    mode: restart
+    then:
+      - logger.log: "OTA awake window started (5min)"
+      - delay: ${ota_awake_timeout}
+      - lambda: id(ota_hold_awake) = false;
+      - if:
+          condition:
+            lambda: return id(battery_sample_ready) && !id(external_power_connected);
+          then:
+            - logger.log: "OTA awake window expired, entering deep sleep"
             - script.execute: enter_battery_sleep
 
   - id: run_power_aware_refresh
@@ -642,11 +704,13 @@ button:
       - script.execute: fetch_dashboard_payload
 
 binary_sensor:
+  # 荧光绿刷新键（KEY0 / GPIO3）：手动强制刷新；最左白键（KEY2 / GPIO5）：进入/续期 5 分钟 OTA 长唤醒；中间白键（KEY1 / GPIO4）留空
   - platform: gpio
     pin:
       number: GPIO3
       mode: INPUT_PULLUP
       inverted: true
+      allow_other_uses: true
     name: "${friendly_name} Refresh Button"
     on_press:
       then:
@@ -655,15 +719,17 @@ binary_sensor:
 
   - platform: gpio
     pin:
-      number: GPIO4
+      number: GPIO5
       mode: INPUT_PULLUP
       inverted: true
       allow_other_uses: true
-    name: "${friendly_name} Wake Button"
+    name: "${friendly_name} OTA Wake Button"
     on_press:
       then:
-        - lambda: id(force_full_refresh_requested) = true;
-        - script.execute: fetch_dashboard_payload
+        - lambda: id(ota_hold_awake) = true;
+        - script.stop: battery_awake_watchdog
+        - script.execute: ota_awake_watchdog
+        - logger.log: "left button (GPIO5) pressed, holding awake 5min for wireless OTA"
 
 display:
   - platform: waveshare_epaper
@@ -1592,8 +1658,7 @@ display:
       };
 
       if (trio_template) {
-        // Trio layout: Claude Pro / Codex / Antigravity usage strip plus one
-        // quota row per account or Gemini model group.
+        // Dual-column platform card layout (800x480 1-bit monochrome).
         struct TrioRow {
           std::string account = "--";
           int five_percent = -1;
@@ -1615,115 +1680,344 @@ display:
         TrioPlatform platforms[3];
         int platform_count = 0;
         std::string updated_at = "--";
-        json::parse_json(id(last_payload_body), [&](JsonObject root) -> bool {
-          if ((root["updated_at_unix"] | 0LL) > 0) updated_at = root["updated_at"] | "--";
-          for (JsonVariant platform_value : root["platforms"].as<JsonArray>()) {
-            if (platform_count >= 3) break;
-            JsonObject platform = platform_value.as<JsonObject>();
-            TrioPlatform &target = platforms[platform_count++];
-            target.name = platform["name"] | "--";
-            target.today = platform["today"] | "";
-            target.today_label = platform["today_label"] | "";
-            target.note = platform["usage_note"] | "--";
-            for (JsonVariant row_value : platform["rows"].as<JsonArray>()) {
-              if (target.row_count >= 4) break;
-              JsonObject row = row_value.as<JsonObject>();
-              TrioRow &dest = target.rows[target.row_count++];
-              dest.account = row["account"] | "--";
-              dest.five_text = row["five_hour"]["text"] | "--";
-              dest.week_text = row["week"]["text"] | "--";
-              dest.five_percent = dest.five_text == "--" ? -1 : clamp_percent(row["five_hour"]["percent"] | 0);
-              dest.week_percent = dest.week_text == "--" ? -1 : clamp_percent(row["week"]["percent"] | 0);
-              dest.five_reset = row["five_hour"]["reset_short"] | "--";
-              dest.week_reset = row["week"]["reset_short"] | "--";
-              dest.five_na = row["five_hour"]["not_applicable"] | false;
+        bool parsed_trio = false;
+        if (!id(last_payload_body).empty()) {
+          parsed_trio = json::parse_json(id(last_payload_body), [&](JsonObject root) -> bool {
+            if ((root["updated_at_unix"] | 0LL) > 0) updated_at = root["updated_at"] | "--";
+            for (JsonVariant platform_value : root["platforms"].as<JsonArray>()) {
+              if (platform_count >= 3) break;
+              JsonObject platform = platform_value.as<JsonObject>();
+              TrioPlatform &target = platforms[platform_count++];
+              target.name = platform["name"] | "--";
+              target.today = platform["today"] | "--";
+              target.today_label = platform["today_label"] | "";
+              target.note = platform["usage_note"] | "--";
+              for (JsonVariant row_value : platform["rows"].as<JsonArray>()) {
+                if (target.row_count >= 4) break;
+                JsonObject row = row_value.as<JsonObject>();
+                TrioRow &dest = target.rows[target.row_count++];
+                dest.account = row["account"] | "--";
+                dest.five_text = row["five_hour"]["text"] | "--";
+                dest.week_text = row["week"]["text"] | "--";
+                dest.five_percent = dest.five_text == "--" ? -1 : clamp_percent(row["five_hour"]["percent"] | 0);
+                dest.week_percent = dest.week_text == "--" ? -1 : clamp_percent(row["week"]["percent"] | 0);
+                dest.five_reset = row["five_hour"]["reset_short"] | "--";
+                dest.week_reset = row["week"]["reset_short"] | "--";
+                dest.five_na = row["five_hour"]["not_applicable"] | false;
+              }
+            }
+            return true;
+          });
+        }
+
+        // Strict 1-bit monochrome drawing helpers.
+        auto to_upper_ascii = [&](const std::string &src) -> std::string {
+          std::string out = src;
+          for (char &ch : out) {
+            if (ch >= 'a' && ch <= 'z') {
+              ch = static_cast<char>(ch - 'a' + 'A');
             }
           }
-          return true;
-        });
-
-        const int left = 22;
-        const int right = 778;
-        it.printf(left, 14, id(codex_font_header), "AI 额度");
-        // Drop the year: "2026-04-24 10:30" -> "04-24 10:30".
-        std::string updated_short = updated_at.size() >= 16 ? updated_at.substr(5) : updated_at;
-        it.printf(right, 24, id(codex_font_small), TextAlign::TOP_RIGHT, "%s", ("更新 " + updated_short).c_str());
-        it.filled_rectangle(left, 52, right - left, 2);
-
-        // Usage strip: up to three platforms side by side.
-        int usage_index[3];
-        int usage_count = 0;
-        for (int index = 0; index < platform_count; index++) {
-          if (!platforms[index].today.empty()) usage_index[usage_count++] = index;
-        }
-        if (usage_count > 0) {
-          const int column_w = (right - left) / usage_count;
-          for (int slot = 0; slot < usage_count; slot++) {
-            const TrioPlatform &platform = platforms[usage_index[slot]];
-            int x = left + slot * column_w + (slot == 0 ? 0 : 14);
-            int column_right = left + (slot + 1) * column_w - (slot == usage_count - 1 ? 0 : 14);
-            if (slot > 0) it.line(left + slot * column_w, 64, left + slot * column_w, 124);
-            it.printf(x, 62, id(codex_font_small), "%s", fit_text_width(id(codex_font_small), platform.name, column_right - x).c_str());
-            int week_w = 0, week_h = 0;
-            std::string week = fit_text_width(id(trio_font_xs), platform.note, (column_right - x) / 2);
-            measure_text(id(trio_font_xs), week, TextAlign::TOP_LEFT, week_w, week_h);
-            it.printf(column_right, 102, id(trio_font_xs), TextAlign::TOP_RIGHT, "%s", week.c_str());
-            int label_w = 0, label_h = 0;
-            if (!platform.today_label.empty()) {
-              measure_text(id(trio_font_xs), platform.today_label, TextAlign::TOP_LEFT, label_w, label_h);
-              label_w += 6;
-            }
-            std::string today = fit_text_width(id(trio_font_number), platform.today, column_right - x - week_w - label_w - 8);
-            it.printf(x, 80, id(trio_font_number), "%s", today.c_str());
-            int number_w = 0, number_h = 0;
-            measure_text(id(trio_font_number), today, TextAlign::TOP_LEFT, number_w, number_h);
-            if (!platform.today_label.empty()) {
-              it.printf(x + number_w + 6, 102, id(trio_font_xs), "%s", platform.today_label.c_str());
-            }
-          }
-        }
-        it.line(left, 134, right, 134);
-
-        const int account_x = 158;
-        const int five_x = 378;
-        const int week_x = 572;
-        it.printf(five_x, 142, id(trio_font_xs), "5H 剩余");
-        it.printf(week_x, 142, id(trio_font_xs), "本周剩余");
-
-        int total_rows = 0;
-        for (int index = 0; index < platform_count; index++) total_rows += platforms[index].row_count;
-        const int table_top = 162;
-        const int table_bottom = 470;
-        int row_h = total_rows > 0 ? (table_bottom - table_top) / total_rows : 56;
-        if (row_h > 56) row_h = 56;
-
-        // One line per cell: percent, bar, reset time.
-        auto draw_trio_quota = [&](int x, int center_y, const std::string &text, int percent, const std::string &reset) {
-          it.printf(x, center_y, id(trio_font_percent), TextAlign::CENTER_LEFT, "%s", text.c_str());
-          Rect track{x + 60, center_y - 4, 60, 8};
-          draw_progress(track, percent, false);
-          it.printf(x + 128, center_y, id(trio_font_xs), TextAlign::CENTER_LEFT, "%s", reset.c_str());
+          return out;
         };
-        int y = table_top;
-        for (int index = 0; index < platform_count; index++) {
-          for (int row_index = 0; row_index < platforms[index].row_count; row_index++) {
-            const TrioRow &row = platforms[index].rows[row_index];
-            int center_y = y + row_h / 2;
-            if (row_index == 0) {
-              it.line(left, y, right, y);
-              it.printf(left, center_y, id(codex_font_body), TextAlign::CENTER_LEFT, "%s", fit_text_width(id(codex_font_body), platforms[index].name, account_x - left - 8).c_str());
-            } else {
-              it.line(account_x, y, right, y);
+
+        auto strip_week_prefix = [&](const std::string &note) -> std::string {
+          std::string value = note;
+          const std::string prefix_with_space = "本周 ";
+          const std::string prefix_plain = "本周";
+          if (value.rfind(prefix_with_space, 0) == 0) {
+            value = value.substr(prefix_with_space.size());
+          } else if (value.rfind(prefix_plain, 0) == 0) {
+            value = value.substr(prefix_plain.size());
+          }
+          while (!value.empty() && value[0] == ' ') value.erase(0, 1);
+          return value.empty() ? "--" : value;
+        };
+
+        auto is_low_quota = [&](int percent, bool na) -> bool {
+          return !na && percent >= 0 && percent <= 20;
+        };
+
+        auto draw_thick_round_rect = [&](const Rect &box, int radius, int border) {
+          draw_filled_round_rect(box, radius, COLOR_ON);
+          if (box.w <= border * 2 || box.h <= border * 2) return;
+          Rect inner{box.x + border, box.y + border, box.w - border * 2, box.h - border * 2};
+          int inner_r = radius > border ? radius - border : 0;
+          draw_filled_round_rect(inner, inner_r, COLOR_OFF);
+        };
+
+        auto draw_dashed_hline = [&](int x1, int x2, int y, int dash, int gap) {
+          for (int x = x1; x < x2; x += dash + gap) {
+            int seg_end = x + dash;
+            if (seg_end > x2) seg_end = x2;
+            it.line(x, y, seg_end, y, COLOR_ON);
+          }
+        };
+
+        auto draw_dashed_vline = [&](int x, int y1, int y2, int dash, int gap) {
+          for (int y = y1; y < y2; y += dash + gap) {
+            int seg_end = y + dash;
+            if (seg_end > y2) seg_end = y2;
+            it.line(x, y, x, seg_end, COLOR_ON);
+          }
+        };
+
+        auto draw_dashed_rect = [&](const Rect &box) {
+          if (box.w <= 2 || box.h <= 2) return;
+          draw_dashed_hline(box.x, box.x + box.w - 1, box.y, 5, 3);
+          draw_dashed_hline(box.x, box.x + box.w - 1, box.y + box.h - 1, 5, 3);
+          draw_dashed_vline(box.x, box.y, box.y + box.h - 1, 3, 2);
+          draw_dashed_vline(box.x + box.w - 1, box.y, box.y + box.h - 1, 3, 2);
+        };
+
+        // 10-segment bar with fractional fill inside the partial segment.
+        auto draw_segmented_bar = [&](const Rect &box, int percent) {
+          const int segments = 10;
+          const int gap = 3;
+          int safe_pct = percent < 0 ? 0 : clamp_percent(percent);
+          for (int i = 0; i < segments; i++) {
+            int cell_x = box.x + (i * (box.w + gap)) / segments;
+            int next_x = box.x + ((i + 1) * (box.w + gap)) / segments;
+            int cell_w = next_x - cell_x - gap;
+            if (cell_w < 4) cell_w = 4;
+            it.rectangle(cell_x, box.y, cell_w, box.h, COLOR_ON);
+            if (percent < 0) continue;
+            int seg_rem = safe_pct - i * 10;
+            if (seg_rem > 0) {
+              if (seg_rem > 10) seg_rem = 10;
+              int inner_w = cell_w - 2;
+              int inner_h = box.h - 2;
+              if (inner_w > 0 && inner_h > 0) {
+                int fill_w = (inner_w * seg_rem + 5) / 10;
+                if (fill_w < 1) fill_w = 1;
+                if (fill_w > inner_w) fill_w = inner_w;
+                it.filled_rectangle(cell_x + 1, box.y + 1, fill_w, inner_h, COLOR_ON);
+              }
             }
-            it.printf(account_x, center_y, id(codex_font_body), TextAlign::CENTER_LEFT, "%s", fit_text_width(id(codex_font_body), row.account, five_x - account_x - 10).c_str());
-            if (row.five_na) {
-              // Weekly-only group: no 5H window upstream, so no bar or reset.
-              it.printf(five_x, center_y, id(codex_font_body), TextAlign::CENTER_LEFT, "%s", row.five_text.c_str());
-            } else {
-              draw_trio_quota(five_x, center_y, row.five_text, row.five_percent, row.five_reset);
+          }
+        };
+
+        // Compact pixel battery icon supporting normal and inverted colors.
+        auto draw_battery_icon = [&](int x, int y, int pct, Color fg, Color bg) {
+          it.rectangle(x, y, 24, 12, fg);
+          it.filled_rectangle(x + 1, y + 1, 22, 10, bg);
+          it.filled_rectangle(x + 24, y + 3, 2, 6, fg);
+          int cells = (pct + 19) / 20;
+          if (pct > 0 && cells < 1) cells = 1;
+          if (cells > 5) cells = 5;
+          for (int c = 0; c < cells; c++) {
+            it.filled_rectangle(x + 2 + c * 4, y + 2, 3, 8, fg);
+          }
+        };
+
+        const int left = 20;
+        const int right = 780;
+
+        // 1. Header bar: align glyphs by visual ink center on header_cy = 28.
+        //    Noto Sans SC has 4~10px top ascender padding; avoid mixing TOP and CENTER alignment.
+        const int header_cy = 28;
+        it.printf(left, header_cy - 17, id(trio_font_percent), "AI 额度");
+        int title_w = 0, title_h = 0;
+        measure_text(id(trio_font_percent), "AI 额度", TextAlign::TOP_LEFT, title_w, title_h);
+        int sep_x = left + title_w + 12;
+        it.filled_rectangle(sep_x, header_cy - 9, 2, 19, COLOR_ON);
+        it.printf(sep_x + 12, header_cy - 11, id(trio_font_xs), "InfoHub");
+
+        std::string updated_short = updated_at.size() >= 16 ? updated_at.substr(5) : updated_at;
+        std::string updated_label = "更新 " + updated_short;
+        int upd_w = 0, upd_h = 0;
+        measure_text(id(codex_font_small), updated_label, TextAlign::TOP_LEFT, upd_w, upd_h);
+        it.printf(right, header_cy - 12, id(codex_font_small), TextAlign::TOP_RIGHT, "%s", updated_label.c_str());
+
+        if (id(battery_sample_ready) && !std::isnan(id(battery_level).state)) {
+          int bat_pct = clamp_percent(static_cast<int>(id(battery_level).state + 0.5f));
+          int bat_right = right - upd_w - 14;
+          if (id(low_battery_active)) {
+            std::string low_txt = "低电 " + std::to_string(bat_pct) + "%";
+            int tw = 0, th = 0;
+            measure_text(id(trio_font_micro), low_txt, TextAlign::TOP_LEFT, tw, th);
+            int pill_w = 26 + 6 + tw + 14;
+            Rect pill{bat_right - pill_w, header_cy - 11, pill_w, 22};
+            draw_filled_round_rect(pill, 3, COLOR_ON);
+            draw_battery_icon(pill.x + 7, pill.y + 5, bat_pct, COLOR_OFF, COLOR_ON);
+            it.printf(pill.x + 7 + 26 + 6, pill.y + 2, id(trio_font_micro), COLOR_OFF, COLOR_ON, TextAlign::TOP_LEFT, "%s", low_txt.c_str());
+          } else {
+            std::string pct_txt = std::to_string(bat_pct) + "%";
+            int tw = 0, th = 0;
+            measure_text(id(trio_font_xs), pct_txt, TextAlign::TOP_LEFT, tw, th);
+            it.printf(bat_right, header_cy - 11, id(trio_font_xs), TextAlign::TOP_RIGHT, "%s", pct_txt.c_str());
+            draw_battery_icon(bat_right - tw - 6 - 26, header_cy - 6, bat_pct, COLOR_ON, COLOR_OFF);
+          }
+        }
+        it.filled_rectangle(left, 48, right - left, 2, COLOR_ON);
+
+        // 2. Empty or parse-error fallback card.
+        if (!parsed_trio || platform_count == 0) {
+          Rect empty_box{left, 62, right - left, 402};
+          draw_thick_round_rect(empty_box, 6, 2);
+          const char *headline = id(last_payload_body).empty() ? "等待首次拉取" : "数据解析失败";
+          it.printf(empty_box.x + empty_box.w / 2, empty_box.y + 150, id(codex_font_header), TextAlign::TOP_CENTER, "%s", headline);
+          std::string err_line = id(last_error_text).empty() ? "Waiting for device.json" : ("Error: " + trim_text(id(last_error_text), 32));
+          it.printf(empty_box.x + empty_box.w / 2, empty_box.y + 198, id(codex_font_small), TextAlign::TOP_CENTER, "%s", err_line.c_str());
+          it.printf(empty_box.x + empty_box.w / 2, empty_box.y + 230, id(trio_font_xs), TextAlign::TOP_CENTER, "GPIO3 / Force Sync");
+          return;
+        }
+
+        // 3. Dual-column platform cards (372x402 each for 2 platforms, adaptive for 1..3).
+        const int card_top = 62;
+        const int card_h = 402;
+        const int col_gap = platform_count >= 3 ? 12 : 16;
+        const int total_w = right - left;
+        const int card_w = (total_w - col_gap * (platform_count - 1)) / platform_count;
+
+        for (int p_idx = 0; p_idx < platform_count; p_idx++) {
+          const TrioPlatform &plat = platforms[p_idx];
+          Rect card{left + p_idx * (card_w + col_gap), card_top, card_w, card_h};
+          draw_thick_round_rect(card, 6, 2);
+
+          // 3.1 Inverted card header bar (height 38px).
+          const int bar_h = 38;
+          Rect bar_top{card.x, card.y, card.w, bar_h};
+          draw_filled_round_rect(bar_top, 6, COLOR_ON);
+          it.filled_rectangle(card.x, card.y + bar_h - 6, card.w, 6, COLOR_ON);
+
+          int low_count = 0;
+          for (int r = 0; r < plat.row_count; r++) {
+            if (is_low_quota(plat.rows[r].five_percent, plat.rows[r].five_na) ||
+                is_low_quota(plat.rows[r].week_percent, false)) {
+              low_count++;
             }
-            draw_trio_quota(week_x, center_y, row.week_text, row.week_percent, row.week_reset);
-            y += row_h;
+          }
+
+          std::string status_label = low_count > 0 ? ("! " + std::to_string(low_count) + " 项偏低") : "正常";
+          int sw = 0, sh = 0;
+          measure_text(id(trio_font_micro), status_label, TextAlign::TOP_LEFT, sw, sh);
+          int badge_w = sw + 14;
+          if (badge_w < 44) badge_w = 44;
+          Rect status_box{card.x + card.w - 14 - badge_w, card.y + 8, badge_w, 22};
+          if (low_count > 0) {
+            draw_filled_round_rect(status_box, 3, COLOR_OFF);
+            it.printf(status_box.x + status_box.w / 2, status_box.y + status_box.h / 2, id(trio_font_micro), COLOR_ON, COLOR_OFF, TextAlign::CENTER, "%s", status_label.c_str());
+          } else {
+            draw_filled_round_rect(status_box, 3, COLOR_OFF);
+            Rect status_inner{status_box.x + 1, status_box.y + 1, status_box.w - 2, status_box.h - 2};
+            draw_filled_round_rect(status_inner, 2, COLOR_ON);
+            it.printf(status_box.x + status_box.w / 2, status_box.y + status_box.h / 2, id(trio_font_micro), COLOR_OFF, COLOR_ON, TextAlign::CENTER, "%s", status_label.c_str());
+          }
+
+          std::string plat_title = fit_text_width(id(codex_font_title), to_upper_ascii(plat.name), status_box.x - (card.x + 14) - 8);
+          it.printf(card.x + 14, card.y + bar_h / 2, id(codex_font_title), COLOR_OFF, COLOR_ON, TextAlign::CENTER_LEFT, "%s", plat_title.c_str());
+
+          // 3.2 Usage summary row (height 70px, 2px bottom divider).
+          const int usage_top = card.y + bar_h;
+          const int usage_h = 70;
+          const int inner_x = card.x + 14;
+          const int inner_right = card.x + card.w - 14;
+          const int inner_w = inner_right - inner_x;
+
+          std::string week_val = strip_week_prefix(plat.note);
+          int week_val_w = 0, week_val_h = 0;
+          measure_text(id(codex_font_title), week_val, TextAlign::TOP_LEFT, week_val_w, week_val_h);
+          int week_lbl_w = 0, week_lbl_h = 0;
+          measure_text(id(trio_font_micro), "本周累计", TextAlign::TOP_LEFT, week_lbl_w, week_lbl_h);
+          int week_col_w = week_val_w > week_lbl_w ? week_val_w : week_lbl_w;
+
+          it.printf(inner_right, usage_top + 14, id(trio_font_micro), TextAlign::TOP_RIGHT, "本周累计");
+          it.printf(inner_right, usage_top + 34, id(codex_font_title), TextAlign::TOP_RIGHT, "%s", fit_text_width(id(codex_font_title), week_val, inner_w / 2).c_str());
+
+          int today_lbl_w = 0, today_lbl_h = 0;
+          if (!plat.today_label.empty()) {
+            measure_text(id(trio_font_xs), plat.today_label, TextAlign::TOP_LEFT, today_lbl_w, today_lbl_h);
+            today_lbl_w += 6;
+          }
+          int max_hero_w = inner_w - week_col_w - today_lbl_w - 12;
+          if (max_hero_w < 80) max_hero_w = 80;
+          int hero_w = 0, hero_h = 0;
+          measure_text(id(trio_font_hero), plat.today, TextAlign::TOP_LEFT, hero_w, hero_h);
+          auto *hero_font = hero_w > max_hero_w ? id(trio_font_number) : id(trio_font_hero);
+          std::string today_fit = fit_text_width(hero_font, plat.today, max_hero_w);
+          measure_text(hero_font, today_fit, TextAlign::TOP_LEFT, hero_w, hero_h);
+          int hero_y = hero_font == id(trio_font_hero) ? (usage_top + 14) : (usage_top + 20);
+          it.printf(inner_x, hero_y, hero_font, "%s", today_fit.c_str());
+          if (!plat.today_label.empty()) {
+            it.printf(inner_x + hero_w + 6, usage_top + 40, id(trio_font_xs), "%s", plat.today_label.c_str());
+          }
+
+          it.filled_rectangle(card.x + 2, usage_top + usage_h - 2, card.w - 4, 2, COLOR_ON);
+
+          // 3.3 Account quota rows (294px total; 147px per row for 2 accounts, adaptive up to 4).
+          const int acc_area_top = usage_top + usage_h;
+          const int acc_area_h = card.y + card.h - 2 - acc_area_top;
+          int rows_to_draw = plat.row_count > 0 ? plat.row_count : 1;
+          int row_h = acc_area_h / rows_to_draw;
+          bool compact = row_h < 120;
+
+          auto draw_metric_block = [&](int block_top, const char *k_label, const std::string &val_text, int pct, bool na, const std::string &reset_text) {
+            int bar_h_px = compact ? 8 : 11;
+            int label_cy = block_top + (compact ? 10 : 12);
+            int bar_y = block_top + (compact ? 22 : 28);
+
+            it.printf(inner_x, label_cy, id(trio_font_xs), TextAlign::CENTER_LEFT, "%s", k_label);
+            int val_x = inner_x + 28;
+            if (na) {
+              it.printf(val_x, label_cy, id(codex_font_body), TextAlign::CENTER_LEFT, "%s", val_text.c_str());
+              return;
+            }
+
+            if (is_low_quota(pct, false)) {
+              int vw = 0, vh = 0;
+              measure_text(id(codex_font_title), val_text, TextAlign::TOP_LEFT, vw, vh);
+              Rect pill{val_x, label_cy - 11, vw + 12, 22};
+              draw_filled_round_rect(pill, 3, COLOR_ON);
+              it.printf(pill.x + pill.w / 2, pill.y + pill.h / 2, id(codex_font_title), COLOR_OFF, COLOR_ON, TextAlign::CENTER, "%s", val_text.c_str());
+            } else {
+              auto *pct_font = compact ? id(codex_font_title) : id(trio_font_percent);
+              it.printf(val_x, label_cy, pct_font, TextAlign::CENTER_LEFT, "%s", val_text.c_str());
+            }
+            it.printf(inner_right, label_cy, id(trio_font_xs), TextAlign::CENTER_RIGHT, "%s", fit_text_width(id(trio_font_xs), reset_text, inner_w / 2).c_str());
+            draw_segmented_bar(Rect{inner_x, bar_y, inner_w, bar_h_px}, pct);
+          };
+
+          for (int r_idx = 0; r_idx < plat.row_count; r_idx++) {
+            const TrioRow &row = plat.rows[r_idx];
+            int ry = acc_area_top + r_idx * row_h;
+            if (r_idx > 0) {
+              draw_dashed_hline(card.x + 2, card.x + card.w - 3, ry, 5, 4);
+            }
+
+            bool row_low = is_low_quota(row.five_percent, row.five_na) || is_low_quota(row.week_percent, false);
+            int email_max_w = inner_w;
+            if (row_low) {
+              int tw = 0, th = 0;
+              measure_text(id(trio_font_micro), "偏低", TextAlign::TOP_LEFT, tw, th);
+              int tag_w = tw + 12;
+              Rect tag_box{inner_right - tag_w, ry + (compact ? 6 : 11), tag_w, 19};
+              draw_filled_round_rect(tag_box, 3, COLOR_ON);
+              it.printf(tag_box.x + tag_box.w / 2, tag_box.y + tag_box.h / 2, id(trio_font_micro), COLOR_OFF, COLOR_ON, TextAlign::CENTER, "偏低");
+              email_max_w = tag_box.x - inner_x - 8;
+            }
+
+            // Render account prefix bold and email domain smaller.
+            int head_y = ry + (compact ? 6 : 12);
+            size_t at_pos = row.account.find('@');
+            if (at_pos != std::string::npos && at_pos > 0) {
+              std::string prefix = fit_text_width(id(codex_font_body), row.account.substr(0, at_pos), email_max_w);
+              std::string domain = row.account.substr(at_pos);
+              it.printf(inner_x, head_y, id(codex_font_body), "%s", prefix.c_str());
+              int pw = 0, ph = 0;
+              measure_text(id(codex_font_body), prefix, TextAlign::TOP_LEFT, pw, ph);
+              int rem_w = email_max_w - pw - 2;
+              if (rem_w > 28) {
+                it.printf(inner_x + pw + 2, head_y + 4, id(trio_font_micro), "%s", fit_text_width(id(trio_font_micro), domain, rem_w).c_str());
+              }
+            } else {
+              it.printf(inner_x, head_y, id(codex_font_body), "%s", fit_text_width(id(codex_font_body), row.account, email_max_w).c_str());
+            }
+
+            int five_top = ry + (compact ? 28 : 42);
+            int week_top = ry + (compact ? (row.five_na ? 52 : 60) : (row.five_na ? 76 : 92));
+            draw_metric_block(five_top, "5H", row.five_text, row.five_percent, row.five_na, row.five_reset);
+            draw_metric_block(week_top, "周", row.week_text, row.week_percent, false, row.week_reset);
           }
         }
         return;

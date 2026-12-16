@@ -50,7 +50,7 @@ func NewRunner(cfg Config, version string, logger *slog.Logger) *Runner {
 		runner.quotaFetchers["claude_local"] = collector.NewClaudeOnlineQuotaClient(cfg.ClaudeQuota, logger)
 	}
 	if cfg.CodexQuota.Enabled {
-		runner.quotaFetchers["codex_local"] = collector.NewCodexOnlineQuotaClient(cfg.CodexQuota, logger)
+		runner.quotaFetchers["codex_local"] = NewCodexQuotaClient(cfg.CodexQuota, logger)
 	}
 	if cfg.Antigravity.Enabled {
 		runner.antigravity = NewAntigravityFetcher(cfg.Antigravity, logger)
@@ -195,9 +195,8 @@ func recentSyncCutoff(now time.Time) time.Time {
 	return weekBegin.AddDate(0, 0, -7)
 }
 
-// runAntigravity reports quota groups and optional local token usage read via
-// AntiGravity Switch. Nothing is pushed when both lookups fail, so the server
-// keeps the previous groups until they go stale.
+// runAntigravity 上报 Antigravity 额度分组及本地 Token 消耗（汇总 AntiGravity Switch 与 T3 Code 会话日志）。
+// 当额度查询与本地用量采集均为空时跳过推送，由服务端保留上一轮有效分组直至过期。
 func (r *Runner) runAntigravity(ctx context.Context) error {
 	groups, groupErr := r.antigravity.FetchGroups(ctx)
 	if groupErr == nil && len(groups) == 0 {

@@ -28,7 +28,7 @@ var einkDashboardTmpl = template.Must(template.New("eink-dashboard").Parse(einkD
 //go:embed dashboard_trio.html
 var einkTrioDashboardHTML string
 
-var einkTrioDashboardTmpl = template.Must(template.New("trio").Parse(einkTrioDashboardHTML))
+var einkTrioDashboardTmpl = template.Must(template.New("trio").Funcs(trioTemplateFuncs).Parse(einkTrioDashboardHTML))
 
 //go:embed dashboard_deepseek_codex.html
 var einkLegacyDashboardHTML string
@@ -1045,9 +1045,9 @@ func extractQuotaNameAndWindow(item model.DataItem) (string, string) {
 
 func formatHeaderTime(unixSeconds int64) string {
 	if unixSeconds <= 0 {
-		return time.Now().Format("2006-01-02 15:04")
+		return time.Now().In(model.ShanghaiLocation).Format("2006-01-02 15:04")
 	}
-	return time.Unix(unixSeconds, 0).In(time.Local).Format("2006-01-02 15:04")
+	return time.Unix(unixSeconds, 0).In(model.ShanghaiLocation).Format("2006-01-02 15:04")
 }
 
 func formatResetFooter(resetAt string) string {
@@ -1059,7 +1059,7 @@ func formatResetFooter(resetAt string) string {
 	if err != nil {
 		return resetAt
 	}
-	return parsed.In(time.Local).Format("2006-01-02 15:04")
+	return parsed.In(model.ShanghaiLocation).Format("2006-01-02 15:04")
 }
 
 func firstResetAt(current string, candidate string) string {

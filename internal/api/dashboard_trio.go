@@ -1,6 +1,7 @@
 package api
 
 import (
+	"html/template"
 	"strings"
 
 	"infohub/internal/model"
@@ -10,8 +11,78 @@ const (
 	trioCodexLocalSource  = "codex_local"
 	trioAntigravitySource = "antigravity"
 	trioTokensLabel       = "今日"
-	trioNoFiveHour        = "不限"
+	trioNoFiveHour        = "无限制"
+	trioLowQuotaThreshold = 20
 )
+
+// trioTemplateFuncs 为方案 A 双栏墨水屏 HTML 模板提供纯展示辅助函数。
+var trioTemplateFuncs = template.FuncMap{
+	"upper": strings.ToUpper,
+	"emailPrefix": func(value string) string {
+		if idx := strings.IndexByte(value, '@'); idx > 0 {
+			return value[:idx]
+		}
+		return value
+	},
+	"emailDomain": func(value string) string {
+		if idx := strings.IndexByte(value, '@'); idx > 0 {
+			return value[idx:]
+		}
+		return ""
+	},
+	"trimWeekPrefix": func(note string) string {
+		trimmed := strings.TrimSpace(note)
+		trimmed = strings.TrimPrefix(trimmed, "本周 ")
+		trimmed = strings.TrimPrefix(trimmed, "本周")
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed == "" {
+			return "--"
+		}
+		return trimmed
+	},
+	"isLowCell": func(cell einkPercentCell) bool {
+		return !cell.NotApplicable && cell.Text != "--" && cell.Percent >= 0 && cell.Percent <= trioLowQuotaThreshold
+	},
+	"isLowRow": func(row einkQuotaRow) bool {
+		fiveLow := !row.FiveHour.NotApplicable && row.FiveHour.Text != "--" && row.FiveHour.Percent >= 0 && row.FiveHour.Percent <= trioLowQuotaThreshold
+		weekLow := !row.Week.NotApplicable && row.Week.Text != "--" && row.Week.Percent >= 0 && row.Week.Percent <= trioLowQuotaThreshold
+		return fiveLow || weekLow
+	},
+	"platformLowCount": func(p einkPlatform) int {
+		count := 0
+		for _, row := range p.Rows {
+			fiveLow := !row.FiveHour.NotApplicable && row.FiveHour.Text != "--" && row.FiveHour.Percent >= 0 && row.FiveHour.Percent <= trioLowQuotaThreshold
+			weekLow := !row.Week.NotApplicable && row.Week.Text != "--" && row.Week.Percent >= 0 && row.Week.Percent <= trioLowQuotaThreshold
+			if fiveLow || weekLow {
+				count++
+			}
+		}
+		return count
+	},
+	// quotaSegments 将剩余百分比拆为 10 段，每段返回 0~100 的段内填充比例。
+	"quotaSegments": func(cell einkPercentCell) []int {
+		segs := make([]int, 10)
+		if cell.NotApplicable || cell.Text == "--" {
+			return segs
+		}
+		pct := cell.Percent
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		for i := 0; i < 10; i++ {
+			rem := pct - i*10
+			if rem >= 10 {
+				segs[i] = 100
+			} else if rem > 0 {
+				segs[i] = rem * 10
+			}
+		}
+		return segs
+	},
+}
 
 // einkPlatform 表示墨水屏面板中的一个平台区块：包含今日/本周 Token 用量以及各账号额度行。
 type einkPlatform struct {
@@ -39,7 +110,7 @@ func buildTrioPlatforms(snapshots map[string]model.SourceSnapshot, device einkDe
 			Today:      device.Codex.DisplayValue,
 			TodayLabel: trioTokensLabel,
 			UsageNote:  trioWeekNote(device.CodexWeek.DisplayValue),
-			Rows:       trioCompactRows(device.CodexAccounts),
+			Rows:       trioCompactRows(markMissingFiveHour(device.CodexAccounts)),
 		},
 		{
 			Key:        "antigravity",
@@ -128,7 +199,7 @@ func fallbackAntigravityRows(accounts []quotaAccount) []einkQuotaRow {
 	return rows
 }
 
-// markMissingFiveHour 为仅含周限额的分组标记“不限”，无任何窗口数据时保持 "--"。
+// markMissingFiveHour 为仅含周限额的账号/分组标记“无限制”，无任何窗口数据时保持 "--"。
 func markMissingFiveHour(rows []einkQuotaRow) []einkQuotaRow {
 	for index := range rows {
 		if rows[index].FiveHour.Text == "--" && rows[index].Week.Text != "--" {
@@ -214,7 +285,7 @@ func mockTrioPlatforms(device einkDevicePayload, antigravityAccounts ...[]string
 	}
 	return []einkPlatform{
 		{Key: "codex", Name: "Codex", Today: device.Codex.DisplayValue, TodayLabel: trioTokensLabel, UsageNote: trioWeekNote(device.CodexWeek.DisplayValue),
-			Rows: trioCompactRows(device.CodexAccounts)},
+			Rows: trioCompactRows(markMissingFiveHour(device.CodexAccounts))},
 		{Key: "antigravity", Name: "Antigravity", Today: "287.4M", TodayLabel: trioTokensLabel, UsageNote: trioWeekNote("404.6M"),
 			Rows: trioCompactRows(markMissingFiveHour(agRows))},
 	}

@@ -6,74 +6,203 @@
   <meta http-equiv="refresh" content="{{.RefreshSeconds}}">
   <title>AI 额度 | InfoHub</title>
 <style>
-  body { margin: 0; background: #ededed; } @media (min-width: 1001px) { body { padding-top: 32px; } }
-  #trio { color-scheme: light; color: #000; background: #fff; font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: 700; line-height: 1.35; padding: 16px 24px 18px; width: 100%; max-width: 1000px; min-height: 480px; margin: 0 auto; display: flex; flex-direction: column; }
+  body { margin: 0; background: #ededed; }
+  @media (min-width: 860px) { body { padding: 24px 0; } }
+  #trio {
+    color-scheme: light;
+    color: #000;
+    background: #fff;
+    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.25;
+    padding: 14px 20px 16px;
+    width: 100%;
+    max-width: 800px;
+    min-height: 480px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+  }
   #trio, #trio * { box-sizing: border-box; letter-spacing: 0; }
   #trio h1, #trio h2, #trio p { margin: 0; }
-  #trio .trio-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 10px; border-bottom: 2px solid #000; }
-  #trio h1 { font-size: 26px; font-weight: 800; line-height: 1; white-space: nowrap; }
-  #trio .trio-usage { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; padding: 12px 0; border-bottom: 1px solid #000; }
-  #trio .trio-usage > div { min-width: 0; padding: 0 14px; }
-  #trio .trio-usage > div:first-child { padding-left: 0; }
-  #trio .trio-usage > div:last-child { padding-right: 0; }
-  #trio .trio-usage > div + div { border-left: 1px solid #999; }
-  #trio .trio-usage h2 { font-size: 15px; font-weight: 800; }
-  #trio .trio-number { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
-  #trio .trio-number strong { font-size: 32px; font-weight: 800; line-height: 1.15; }
-  #trio .trio-week { margin-left: auto; font-size: 14px; white-space: nowrap; }
-  #trio table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; margin-top: 6px; }
-  #trio th { text-align: left; font-size: 13px; padding: 4px 0; }
-  #trio th:nth-child(1) { width: 18%; } #trio th:nth-child(2) { width: 30%; } #trio th:nth-child(3) { width: 24%; }
-  #trio td { border-top: 1px solid #ccc; padding: 10px 16px 10px 0; vertical-align: middle; }
-  #trio tr.trio-group td { border-top: 1px solid #000; }
-  #trio .trio-platform { font-size: 15px; font-weight: 800; vertical-align: top; padding-top: 12px; }
-  #trio .trio-account { font-size: 15px; overflow-wrap: anywhere; padding-right: 8px; }
-  #trio .trio-quota { display: flex; align-items: center; gap: 8px; }
-  #trio .trio-quota strong { font-size: 21px; font-weight: 800; flex: 0 0 58px; }
-  #trio .trio-track { flex: 0 0 60px; height: 8px; border: 1px solid #000; padding: 1px; }
-  #trio .trio-fill { display: block; height: 100%; background: #000; }
-  #trio .trio-reset { font-size: 12px; white-space: nowrap; }
-  #trio .trio-na { font-size: 15px; }
-  @media (max-width: 560px) {
-    #trio { padding: 14px; }
-    #trio .trio-usage { grid-auto-flow: row; gap: 8px; }
-    #trio .trio-usage > div, #trio .trio-usage > div:first-child { padding: 0; border-left: 0; }
-    #trio .trio-number strong { font-size: 26px; }
-    #trio th:nth-child(1), #trio td.trio-platform { display: none; }
-    #trio th:nth-child(2) { width: 34%; }
-    #trio .trio-quota { flex-wrap: wrap; gap: 0 6px; }
-    #trio .trio-quota strong { font-size: 17px; width: auto; }
-    #trio .trio-track { display: none; }
+  #trio .trio-header {
+    height: 36px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #000;
+  }
+  #trio .trio-brand { display: flex; align-items: center; gap: 12px; }
+  #trio h1 { font-size: 24px; font-weight: 800; line-height: 1; white-space: nowrap; }
+  #trio .trio-brand span { border-left: 2px solid #000; padding-left: 10px; font-size: 13px; font-weight: 700; line-height: 1.1; }
+  #trio .trio-updated { font-size: 14px; font-weight: 800; white-space: nowrap; }
+
+  #trio .trio-grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+  }
+  #trio .trio-card {
+    border: 2px solid #000;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: #fff;
+  }
+  #trio .trio-card-bar {
+    height: 38px;
+    background: #000;
+    color: #fff;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #trio .trio-card-bar h2 { font-size: 17px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; }
+  #trio .trio-status {
+    font-size: 12px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border: 1.5px solid #fff;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  #trio .trio-status.is-warn { background: #fff; color: #000; }
+
+  #trio .trio-usage {
+    height: 70px;
+    padding: 10px 14px;
+    border-bottom: 2px solid #000;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  #trio .trio-today { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  #trio .trio-today strong { font-size: 40px; font-weight: 800; line-height: 0.95; }
+  #trio .trio-today span { font-size: 13px; font-weight: 800; }
+  #trio .trio-week { text-align: right; line-height: 1.25; white-space: nowrap; }
+  #trio .trio-week .lbl { display: block; font-size: 12px; font-weight: 700; }
+  #trio .trio-week strong { font-size: 18px; font-weight: 800; }
+
+  #trio .trio-accounts { flex: 1; display: flex; flex-direction: column; }
+  #trio .trio-acc {
+    flex: 1;
+    padding: 11px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+  #trio .trio-acc + .trio-acc { border-top: 1.5px dashed #000; }
+  #trio .trio-acc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #trio .trio-acc-email { min-width: 0; overflow-wrap: anywhere; }
+  #trio .trio-acc-prefix { font-size: 16px; font-weight: 800; }
+  #trio .trio-acc-domain { font-size: 12px; font-weight: 700; }
+  #trio .trio-acc-tag {
+    font-size: 11px;
+    font-weight: 800;
+    padding: 1px 6px;
+    background: #000;
+    color: #fff;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+
+  #trio .trio-metric { display: flex; flex-direction: column; gap: 5px; }
+  #trio .trio-metric-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #trio .trio-metric-left { display: flex; align-items: baseline; gap: 8px; }
+  #trio .trio-metric-k { display: inline-block; width: 24px; font-size: 13px; font-weight: 800; }
+  #trio .trio-metric-v { font-size: 20px; font-weight: 800; line-height: 1; }
+  #trio .trio-metric-v.is-low { background: #000; color: #fff; padding: 1px 6px; border-radius: 3px; font-size: 18px; }
+  #trio .trio-metric-reset { font-size: 13px; font-weight: 700; white-space: nowrap; }
+
+  #trio .trio-seg-bar {
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 3px;
+    height: 11px;
+    width: 100%;
+  }
+  #trio .trio-seg-cell { border: 1.5px solid #000; background: #fff; position: relative; overflow: hidden; }
+  #trio .trio-seg-fill { position: absolute; top: 0; left: 0; bottom: 0; background: #000; }
+
+  @media (max-width: 680px) {
+    #trio { padding: 14px; min-height: auto; }
+    #trio .trio-grid { grid-template-columns: 1fr; }
+    #trio .trio-today strong { font-size: 34px; }
   }
 </style>
 </head>
 <body>
 <main id="trio" aria-label="Codex、Antigravity 用量与额度">
   <header class="trio-header">
-    <h1>AI 额度</h1>
-    <div>更新 {{if .UpdatedAtUnix}}{{slice .UpdatedAt 5}}{{else}}--{{end}}</div>
-  </header>
-  <section class="trio-usage" aria-label="Token 用量">
-    {{range .Device.Platforms}}{{if .Today}}
-    <div>
-      <h2>{{.Name}}</h2>
-      <div class="trio-number"><strong>{{.Today}}</strong>{{if .TodayLabel}}<span>{{.TodayLabel}}</span>{{end}}<span class="trio-week">{{.UsageNote}}</span></div>
+    <div class="trio-brand">
+      <h1>AI 额度</h1>
+      <span>InfoHub</span>
     </div>
-    {{end}}{{end}}
+    <div class="trio-updated">更新 {{if .UpdatedAtUnix}}{{slice .UpdatedAt 5}}{{else}}--{{end}}</div>
+  </header>
+  <section class="trio-grid" aria-label="平台用量与账号额度">
+    {{range $platform := .Device.Platforms}}
+    {{$lowCount := platformLowCount $platform}}
+    <article class="trio-card" data-platform="{{$platform.Key}}">
+      <div class="trio-card-bar">
+        <h2>{{$platform.Name}}</h2>
+        {{if gt $lowCount 0}}<span class="trio-status is-warn">! {{$lowCount}} 项偏低</span>{{else}}<span class="trio-status">正常</span>{{end}}
+      </div>
+      <div class="trio-usage">
+        <div class="trio-today">
+          <strong>{{$platform.Today}}</strong>{{if $platform.TodayLabel}}<span>{{$platform.TodayLabel}}</span>{{end}}
+        </div>
+        <div class="trio-week">
+          <span class="lbl">本周累计</span>
+          <strong>{{trimWeekPrefix $platform.UsageNote}}</strong>
+        </div>
+      </div>
+      <div class="trio-accounts">
+        {{range $row := $platform.Rows}}
+        <div class="trio-acc">
+          <div class="trio-acc-head">
+            <div class="trio-acc-email"><span class="trio-acc-prefix">{{emailPrefix $row.Account}}</span><span class="trio-acc-domain">{{emailDomain $row.Account}}</span></div>
+            {{if isLowRow $row}}<span class="trio-acc-tag">偏低</span>{{end}}
+          </div>
+          <div class="trio-metric">
+            <div class="trio-metric-top">
+              <div class="trio-metric-left">
+                <span class="trio-metric-k">5H</span>
+                <span class="trio-metric-v{{if isLowCell $row.FiveHour}} is-low{{end}}">{{$row.FiveHour.Text}}</span>
+              </div>
+              {{if not $row.FiveHour.NotApplicable}}<span class="trio-metric-reset">{{$row.FiveHour.ResetShort}}</span>{{end}}
+            </div>
+            {{if not $row.FiveHour.NotApplicable}}
+            <div class="trio-seg-bar" aria-hidden="true">{{range quotaSegments $row.FiveHour}}<span class="trio-seg-cell">{{if gt . 0}}<span class="trio-seg-fill" style="width: {{.}}%"></span>{{end}}</span>{{end}}</div>
+            {{end}}
+          </div>
+          <div class="trio-metric">
+            <div class="trio-metric-top">
+              <div class="trio-metric-left">
+                <span class="trio-metric-k">周</span>
+                <span class="trio-metric-v{{if isLowCell $row.Week}} is-low{{end}}">{{$row.Week.Text}}</span>
+              </div>
+              <span class="trio-metric-reset">{{$row.Week.ResetShort}}</span>
+            </div>
+            <div class="trio-seg-bar" aria-hidden="true">{{range quotaSegments $row.Week}}<span class="trio-seg-cell">{{if gt . 0}}<span class="trio-seg-fill" style="width: {{.}}%"></span>{{end}}</span>{{end}}</div>
+          </div>
+        </div>
+        {{end}}
+      </div>
+    </article>
+    {{end}}
   </section>
-  <table aria-label="剩余额度">
-    <thead><tr><th scope="col"></th><th scope="col"></th><th scope="col">5H 剩余</th><th scope="col">本周剩余</th></tr></thead>
-    <tbody>
-      {{range $platform := .Device.Platforms}}{{range $index, $row := $platform.Rows}}
-      <tr{{if eq $index 0}} class="trio-group"{{end}}>
-        {{if eq $index 0}}<td class="trio-platform" rowspan="{{len $platform.Rows}}">{{$platform.Name}}</td>{{end}}
-        <td class="trio-account">{{$row.Account}}</td>
-        <td>{{if $row.FiveHour.NotApplicable}}<span class="trio-na">{{$row.FiveHour.Text}}</span>{{else}}<div class="trio-quota"><strong>{{$row.FiveHour.Text}}</strong><span class="trio-track" aria-hidden="true"><span class="trio-fill" style="width: {{$row.FiveHour.Percent}}%"></span></span><span class="trio-reset">{{$row.FiveHour.ResetShort}}</span></div>{{end}}</td>
-        <td><div class="trio-quota"><strong>{{$row.Week.Text}}</strong><span class="trio-track" aria-hidden="true"><span class="trio-fill" style="width: {{$row.Week.Percent}}%"></span></span><span class="trio-reset">{{$row.Week.ResetShort}}</span></div></td>
-      </tr>
-      {{end}}{{end}}
-    </tbody>
-  </table>
 </main>
 </body>
 </html>

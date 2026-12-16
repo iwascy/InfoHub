@@ -360,3 +360,97 @@ func TestResolveLoginTokenPath(t *testing.T) {
 		t.Fatalf("explicit token path = %q", got)
 	}
 }
+
+func TestAntigravityAggregatesSwitchAndT3Usage(t *testing.T) {
+	// 2026-12-08 周二（上海时区），本周起于 2026-12-07，近期窗口下界 cutoff 为 2026-11-30。
+	now := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	t3Root := t.TempDir()
+
+	conv1Logs := filepath.Join(t3Root, "inst-a", "antigravity-acp", "brain", "conv-1", ".system_generated", "logs")
+	conv2Logs := filepath.Join(t3Root, "inst-b", "antigravity-acp", "brain", "conv-2", ".system_generated", "logs")
+	for _, dir := range []string{conv1Logs, conv2Logs, filepath.Join(conv1Logs, "chunks")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	conv1Content := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-07T02:00:00Z","input_tokens":99999}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-01T02:00:00Z","model":"gemini-4-carbon","input_tokens":50000,"cache_read_tokens":10000,"output_tokens":1000}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T03:00:00Z","model":"gemini-4-carbon","input_tokens":1000,"cache_read_tokens":4000,"output_tokens":200}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T05:00:00Z","model":"gemini-4-carbon","input_tokens":2000,"cache_read_tokens":8000,"output_tokens":500}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T05:01:00Z","model":"gemini-4-carbon","input_tokens":0,"cache_read_tokens":0,"output_tokens":0}`,
+	}, "\n") + "\n"
+	conv1Transcript := filepath.Join(conv1Logs, "transcript.jsonl")
+	if err := os.WriteFile(conv1Transcript, []byte(conv1Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 同目录下的 transcript_full.jsonl 与 chunks 子目录文件必须被忽略，避免双倍计数。
+	if err := os.WriteFile(filepath.Join(conv1Logs, "transcript_full.jsonl"), []byte(conv1Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv1Logs, "chunks", "transcript.jsonl"), []byte(conv1Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第二个账号实例在同一天（上海时区 2026-12-08 01:30）也有消耗，应跨实例按日合并。
+	conv2Content := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T17:30:00Z","model":"gemini-4-neon-high","input_tokens":300,"cache_read_tokens":700,"output_tokens":100}` + "\n"
+	if err := os.WriteFile(filepath.Join(conv2Logs, "transcript.jsonl"), []byte(conv2Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewAntigravityQuotaClient(AntigravityConfig{
+		T3Paths: []string{t3Root},
+	})
+	client.now = func() time.Time { return now }
+	client.runSwitch = func(ctx context.Context, args ...string) ([]byte, error) {
+		return []byte(`{
+			"today":{"input_tokens":500,"output_tokens":100,"cached_tokens":400,"total_tokens":1000},
+			"daily":[
+				{"date":"2026-12-08","input_tokens":500,"output_tokens":100,"cached_tokens":400,"total_tokens":1000}
+			]
+		}`), nil
+	}
+
+	records, err := client.FetchUsageRecords(context.Background())
+	if err != nil {
+		t.Fatalf("FetchUsageRecords: %v", err)
+	}
+	byKey := map[string]float64{}
+	for _, rec := range records {
+		byKey[rec.FilePath] = rec.Total
+	}
+	if len(records) != 3 {
+		t.Fatalf("expected 3 records (1 switch + 2 t3 days), got %+v", records)
+	}
+	if byKey["agy-switch:2026-12-08"] != 1000 {
+		t.Fatalf("switch 2026-12-08 = %v, want 1000", byKey["agy-switch:2026-12-08"])
+	}
+	if byKey["t3-antigravity:2026-12-07"] != 5200 {
+		t.Fatalf("t3 2026-12-07 = %v, want 5200", byKey["t3-antigravity:2026-12-07"])
+	}
+	// 2026-12-08 汇总 conv-1 (2000+8000+500=10500) 与 conv-2 (300+700+100=1100) = 11600。
+	if byKey["t3-antigravity:2026-12-08"] != 11600 {
+		t.Fatalf("t3 2026-12-08 = %v, want 11600", byKey["t3-antigravity:2026-12-08"])
+	}
+
+	// 向 conv-1 追加新响应且 agy-switch 不可用时，缓存应感知文件大小变化并独立上报 T3 用量。
+	appended := conv1Content + `{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T06:00:00Z","model":"gemini-4-carbon","input_tokens":400,"cache_read_tokens":500,"output_tokens":100}` + "\n"
+	if err := os.WriteFile(conv1Transcript, []byte(appended), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client.runSwitch = func(ctx context.Context, args ...string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	}
+	recordsAfter, err := client.FetchUsageRecords(context.Background())
+	if err != nil {
+		t.Fatalf("FetchUsageRecords after append: %v", err)
+	}
+	byKeyAfter := map[string]float64{}
+	for _, rec := range recordsAfter {
+		byKeyAfter[rec.FilePath] = rec.Total
+	}
+	if byKeyAfter["t3-antigravity:2026-12-08"] != 12600 {
+		t.Fatalf("t3 2026-12-08 after append = %v, want 12600", byKeyAfter["t3-antigravity:2026-12-08"])
+	}
+}

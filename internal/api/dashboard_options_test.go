@@ -13,7 +13,7 @@ import (
 
 func TestDashboardTemplateSwitch(t *testing.T) {
 	h := NewHandlerWithOptions(store.NewMemoryStore(), nil, nil, HandlerOptions{DashboardMockEnabled: true, Dashboard: DashboardOptions{Template: "deepseek-codex"}})
-	for _, tc := range []struct{ query, want string }{{"", "DeepSeek"}, {"?template=codex", "cycyzg@gmail.com"}, {"?template=deepseek-codex", "DeepSeek"}} {
+	for _, tc := range []struct{ query, want string }{{"", "DeepSeek"}, {"?template=codex", "qqcyan@gmail.com"}, {"?template=deepseek-codex", "DeepSeek"}} {
 		rec := httptest.NewRecorder()
 		h.EInkDashboard(rec, httptest.NewRequest(http.MethodGet, "/dashboard/eink"+tc.query, nil))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), tc.want) {
@@ -33,7 +33,7 @@ func TestDashboardTemplateSwitch(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &device); err != nil {
 		t.Fatal(err)
 	}
-	if device.Template != "codex" || len(device.CodexAccounts) != 2 || device.CodexAccounts[1].Account != "qqcyan@gmail.com" || device.CodexWeek.DisplayValue != "286.2M" {
+	if device.Template != "codex" || len(device.CodexAccounts) != 1 || device.CodexAccounts[0].Account != "qqcyan@gmail.com" || device.CodexWeek.DisplayValue != "286.2M" {
 		t.Fatalf("unexpected device: %+v", device)
 	}
 }
@@ -44,12 +44,16 @@ func TestCodexAccountFilterIsExactAndStable(t *testing.T) {
 		{Account: "Pro 20x", Email: " CYCYZG@gmail.com ", FiveHour: einkPercentCell{Text: "56%", Percent: 56}, Week: einkPercentCell{Text: "92%", Percent: 92}},
 		{Account: "qqcyan@gmail.com", FiveHour: einkPercentCell{Text: "78%", Percent: 78}, Week: einkPercentCell{Text: "64%", Percent: 64}},
 	}
-	filtered := filterCodexAccounts(rows, dashboardAccounts(nil))
+	filtered := filterCodexAccounts(rows, []string{"cycyzg@gmail.com", "qqcyan@gmail.com"})
 	if len(filtered) != 2 || filtered[0].Account != "cycyzg@gmail.com" || filtered[0].FiveHour.Percent != 56 || filtered[1].FiveHour.Percent != 78 {
 		t.Fatalf("bad filter: %+v", filtered)
 	}
+	defaultFiltered := filterCodexAccounts(rows, dashboardAccounts(nil))
+	if len(defaultFiltered) != 1 || defaultFiltered[0].Account != "qqcyan@gmail.com" || defaultFiltered[0].FiveHour.Percent != 78 {
+		t.Fatalf("bad default filter: %+v", defaultFiltered)
+	}
 	missing := filterCodexAccounts(nil, dashboardAccounts(nil))
-	if len(missing) != 2 || missing[0].FiveHour.Text != "--" || missing[1].Week.Text != "--" {
+	if len(missing) != 1 || missing[0].FiveHour.Text != "--" || missing[0].Week.Text != "--" {
 		t.Fatal("missing accounts must stay unknown")
 	}
 }

@@ -39,12 +39,16 @@ claude_quota:
   # auth_path: "${HOME}/.claude/.credentials.json"
   # timeout_seconds: 8
 
-# Codex 5h/周配额兜底：记录中内嵌的配额过期（机器闲置）时，
-# 用 ~/.codex/auth.json 在线查询并随上报附带。
+# Codex 5H/周配额：优先通过官方 `codex app-server --stdio` JSON-RPC 读取当前登录账号邮箱与限额，
+# 内置低频内存缓存（默认 20 分钟），窗口重置后自动刷新；若本机未找到 codex CLI 或调用失败，
+# 自动降级用 ~/.codex/auth.json 查询 wham/usage 兜底。
 codex_quota:
   enabled: true
+  # cli_path: "/opt/homebrew/bin/codex"
+  # quota_interval_seconds: 1200   # 在线查询最小间隔（默认 20 分钟），窗口期内复用内存缓存
+  # disable_app_server: false      # 设为 true 时跳过 app-server，仅使用 wham/usage
   # auth_path: "${HOME}/.codex/auth.json"
-  # timeout_seconds: 8
+  # timeout_seconds: 15
 
 # Antigravity 额度：通过 `infohub-agent -antigravity-login` 完成一次性浏览器 OAuth 授权，
 # 低频只读调用 Cloud Code retrieveUserQuotaSummary，上报 Gemini 家族的 5H / 周额度分组。
@@ -63,6 +67,7 @@ antigravity:
   # quota_interval_seconds: 1200   # 在线查询最小间隔（默认 20 分钟），窗口期内复用内存缓存
   # disable_switch_quota: true     # 禁用从 AntiGravity Switch 回退读取额度，仅用其离线统计本地 Token
   # switch_cli_path: "/Applications/AntiGravity Switch.app/Contents/MacOS/agy-switch"
+  # t3_paths: ["${HOME}/.t3/userdata/providers/antigravity"] # 汇总 T3 Code 内 Antigravity 会话 Token 用量
   # group_filter: "gemini"         # 只保留名称包含该词的分组；"" 表示全部
   # timeout_seconds: 8
 

@@ -39,6 +39,7 @@ type ingestQuotaWindow struct {
 }
 
 type ingestQuota struct {
+	Email    string             `json:"email"`
 	FiveHour *ingestQuotaWindow `json:"five_hour"`
 	Week     *ingestQuotaWindow `json:"week"`
 }
@@ -112,12 +113,18 @@ func (h *Handler) IngestLocalUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Quota != nil && (req.Quota.FiveHour != nil || req.Quota.Week != nil) {
+		quotaEmail := strings.ToLower(strings.TrimSpace(req.Quota.Email))
+		if len(quotaEmail) > 120 || strings.Contains(quotaEmail, "|") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quota email must be at most 120 bytes and not contain '|'"})
+			return
+		}
+		now := time.Now()
 		obs := store.AgentQuotaObservation{
 			Machine:       machine,
 			Source:        source,
 			Quota5hUsed:   -1,
 			QuotaWeekUsed: -1,
-			ObservedAt:    time.Now(),
+			ObservedAt:    now,
 			AgentVersion:  strings.TrimSpace(req.AgentVersion),
 		}
 		if window := req.Quota.FiveHour; window != nil {
@@ -131,6 +138,16 @@ func (h *Handler) IngestLocalUsage(w http.ResponseWriter, r *http.Request) {
 		if err := ingestStore.SaveAgentQuotaObservation(obs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
+		}
+		if source == "codex_local" && quotaEmail != "" {
+			if groupStore, ok := h.store.(store.AgentQuotaGroupStore); ok {
+				accountObs := obs
+				accountObs.Source = collector.FormatCodexAccountObservationSource(quotaEmail)
+				if err := groupStore.ReplaceAgentQuotaGroups(machine, collector.CodexAccountSourcePrefix, []store.AgentQuotaObservation{accountObs}); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+			}
 		}
 	}
 

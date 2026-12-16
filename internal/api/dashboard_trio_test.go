@@ -16,7 +16,7 @@ func trioSnapshots() map[string]model.SourceSnapshot {
 	sub := sub2apiDashboardItems()
 	for _, item := range sub {
 		if item.Category == "quota" {
-			item.Extra["email"] = "cycyzg@gmail.com"
+			item.Extra["email"] = "qqcyan@gmail.com"
 		}
 	}
 	return map[string]model.SourceSnapshot{
@@ -47,7 +47,7 @@ func TestTrioPlatforms(t *testing.T) {
 		t.Fatalf("platforms = %d, want 2", len(platforms))
 	}
 	codex, ag := platforms[0], platforms[1]
-	if codex.Key != "codex" || codex.Today != "54.5M" || len(codex.Rows) != 2 || codex.Rows[0].FiveHour.Text != "56%" || codex.Rows[1].FiveHour.Text != "--" {
+	if codex.Key != "codex" || codex.Today != "54.5M" || len(codex.Rows) != 1 || codex.Rows[0].Account != "qqcyan@gmail.com" || codex.Rows[0].FiveHour.Text != "56%" {
 		t.Fatalf("codex = %+v", codex)
 	}
 	if ag.Key != "antigravity" || len(ag.Rows) != 2 || ag.Today != "287.4M" || ag.UsageNote != "本周 404.6M" {
@@ -56,7 +56,7 @@ func TestTrioPlatforms(t *testing.T) {
 	if ag.Rows[0].Account != "zwcycy@gmail.com" || ag.Rows[0].FiveHour.Text != "99%" || ag.Rows[0].Week.Text != "68%" {
 		t.Fatalf("antigravity row 0 = %+v", ag.Rows[0])
 	}
-	if ag.Rows[1].Account != "cycyzg@gmail.com" || ag.Rows[1].FiveHour.Text != "不限" || !ag.Rows[1].FiveHour.NotApplicable || ag.Rows[1].Week.Text != "83%" {
+	if ag.Rows[1].Account != "cycyzg@gmail.com" || ag.Rows[1].FiveHour.Text != "无限制" || !ag.Rows[1].FiveHour.NotApplicable || ag.Rows[1].Week.Text != "83%" {
 		t.Fatalf("antigravity row 1 = %+v", ag.Rows[1])
 	}
 }
@@ -85,12 +85,12 @@ func TestTrioIsDefaultTemplate(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.EInkDashboard(rec, httptest.NewRequest(http.MethodGet, "/dashboard/eink", nil))
 	body := rec.Body.String()
-	for _, want := range []string{"AI 额度", "Codex", "Antigravity", "zwcycy@gmail.com", "cycyzg@gmail.com", "54.5M", "287.4M", "不限", `rowspan="2"`} {
+	for _, want := range []string{"AI 额度", "Codex", "Antigravity", "zwcycy", "cycyzg", "qqcyan", "@gmail.com", "54.5M", "287.4M", "无限制", "trio-card", "trio-seg-bar"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("trio page missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"Claude Pro", "Claude Code", "pro@example.com", "告警", "关注", "DeepSeek", "仅额度", "重置", "刷新"} {
+	for _, forbidden := range []string{"Claude Pro", "Claude Code", "pro@example.com", "告警", "关注", "DeepSeek", "仅额度", "重置", "刷新", "trio-na-bar", "无窗口限制"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("trio page renders %q", forbidden)
 		}
@@ -122,7 +122,7 @@ func TestTrioMockPage(t *testing.T) {
 	h.EInkDashboard(rec, httptest.NewRequest(http.MethodGet, "/dashboard/eink", nil))
 	var out bytes.Buffer
 	out.WriteString(rec.Body.String())
-	for _, want := range []string{"zwcycy@gmail.com", "cycyzg@gmail.com", "qqcyan@gmail.com", "287.4M"} {
+	for _, want := range []string{"zwcycy", "cycyzg", "qqcyan", "@gmail.com", "287.4M", "trio-card"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("mock trio missing %q", want)
 		}
@@ -165,5 +165,67 @@ func TestTrioIncludesLocalCodexUsageAndOmitsClaude(t *testing.T) {
 	}
 	if platforms[0].Today != "87.9M" || platforms[0].UsageNote != "本周 86.5M" {
 		t.Fatalf("codex with local usage = %+v", platforms[0])
+	}
+}
+
+func TestTrioCodexLocalTakeoverWeeklyOnlyShowsUnlimitedWithoutEmptyBar(t *testing.T) {
+	dataStore := store.NewMemoryStore()
+	mustSaveSnapshot(t, dataStore, "codex_local", []model.DataItem{
+		{Category: "token_usage_product", Value: "15200000", FetchedAt: 1797408000, Extra: map[string]any{"product": "codex", "start_date": "2026-12-16", "end_date": "2026-12-16"}},
+		{Category: "token_usage_product_week", Value: "98600000", FetchedAt: 1797408000, Extra: map[string]any{"product": "codex", "start_date": "2026-12-14", "end_date": "2026-12-16"}},
+		{Category: "quota", Title: "账号 qqcyan@gmail.com Week 额度", FetchedAt: 1797408000, Extra: map[string]any{
+			"window":            "Week",
+			"email":             "qqcyan@gmail.com",
+			"account_id":        "codex:qqcyan@gmail.com",
+			"remaining_percent": 96,
+			"used_percent":      4,
+			"reset_at":          "2026-12-22T15:56:55+08:00",
+			"quota_source":      "codex_wham_usage",
+		}},
+	})
+	h := NewHandlerWithOptions(dataStore, nil, nil, HandlerOptions{
+		DashboardSources: DashboardSources{Sub2API: "codex_local"},
+		Dashboard: DashboardOptions{
+			Template: "trio",
+			Accounts: []string{"qqcyan@gmail.com"},
+		},
+	})
+
+	rec := httptest.NewRecorder()
+	h.EInkDeviceData(rec, httptest.NewRequest(http.MethodGet, "/dashboard/eink/device.json", nil))
+	var device einkDevicePayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &device); err != nil {
+		t.Fatal(err)
+	}
+	if len(device.Platforms) != 2 || len(device.Platforms[0].Rows) != 1 {
+		t.Fatalf("unexpected platforms: %+v", device.Platforms)
+	}
+	row := device.Platforms[0].Rows[0]
+	if row.Account != "qqcyan@gmail.com" || !row.FiveHour.NotApplicable || row.FiveHour.Text != "无限制" || row.Week.Text != "96%" {
+		t.Fatalf("unexpected codex row: %+v", row)
+	}
+
+	htmlRec := httptest.NewRecorder()
+	h.EInkDashboard(htmlRec, httptest.NewRequest(http.MethodGet, "/dashboard/eink", nil))
+	body := htmlRec.Body.String()
+	for _, want := range []string{"qqcyan", "@gmail.com", "15.2M", "98.6M", "无限制", "96%"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("trio html missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"trio-na-bar", "无窗口限制"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("trio html must not render %q", forbidden)
+		}
+	}
+}
+
+func TestFormatHeaderTimeAlwaysUsesShanghaiTimezone(t *testing.T) {
+	// 1797412408 = 2026-12-16T09:13:28Z = 2026-12-16 17:13 (Asia/Shanghai)
+	if got := formatHeaderTime(1797412408); got != "2026-12-16 17:13" {
+		t.Fatalf("formatHeaderTime = %q, want 2026-12-16 17:13", got)
+	}
+	if got := formatResetFooter("2026-12-22T06:56:55Z"); got != "2026-12-22 14:56" {
+		t.Fatalf("formatResetFooter = %q, want 2026-12-22 14:56", got)
 	}
 }

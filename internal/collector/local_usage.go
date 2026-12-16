@@ -292,7 +292,8 @@ func (c *LocalUsageCollector) buildItems(ctx context.Context, events []localUsag
 		onlineQuotaStatus = codexOnlineQuotaStatusDisabled
 		if c.onlineCodexQuota != nil {
 			onlineQuotaStatus = codexOnlineQuotaStatusOK
-			if !latestQuota.FiveHour.OK || !latestQuota.Week.OK {
+			_, isStoreFetcher := c.onlineCodexQuota.(*StoreQuotaFetcher)
+			if !latestQuota.FiveHour.OK || !latestQuota.Week.OK || isStoreFetcher {
 				onlineLimits, ok, err := c.onlineCodexQuota.FetchRateLimits(ctx)
 				onlineQuotaStatus = normalizeCodexOnlineQuotaStatus(c.onlineCodexQuota.LastStatus())
 				if err != nil {
@@ -304,11 +305,15 @@ func (c *LocalUsageCollector) buildItems(ctx context.Context, events []localUsag
 				if ok {
 					onlineQuotaStatus = codexOnlineQuotaStatusOK
 					onlineLimits = discardExpiredRateLimits(onlineLimits, now)
-					if !latestQuota.FiveHour.OK && onlineLimits.FiveHour.OK {
+					if latestQuota.Email == "" && onlineLimits.Email != "" {
+						latestQuota.Email = onlineLimits.Email
+					}
+					preferOnline := !onlineLimits.ObservedAt.IsZero() && (latestQuotaAt.IsZero() || onlineLimits.ObservedAt.After(latestQuotaAt))
+					if (!latestQuota.FiveHour.OK || preferOnline) && onlineLimits.FiveHour.OK {
 						latestQuota.FiveHour = onlineLimits.FiveHour
 						quotaSourceForWindow["5H"] = "codex_wham_usage"
 					}
-					if !latestQuota.Week.OK && onlineLimits.Week.OK {
+					if (!latestQuota.Week.OK || preferOnline) && onlineLimits.Week.OK {
 						latestQuota.Week = onlineLimits.Week
 						quotaSourceForWindow["Week"] = "codex_wham_usage"
 					}
@@ -316,21 +321,25 @@ func (c *LocalUsageCollector) buildItems(ctx context.Context, events []localUsag
 			}
 		}
 	}
-	if (!latestQuota.FiveHour.OK || !latestQuota.Week.OK) && c.store != nil {
+	if (!latestQuota.FiveHour.OK || !latestQuota.Week.OK || (c.source == localCodexSource && latestQuota.Email == "")) && c.store != nil {
 		if ingestStore, ok := c.store.(store.IngestStore); ok {
 			storeFetcher := NewStoreQuotaFetcher(ingestStore, c.source, c.cfg.RemoteQuotaStale())
 			storeFetcher.now = c.now
 			if storeLimits, ok, err := storeFetcher.FetchRateLimits(ctx); err == nil && ok {
 				storeLimits = discardExpiredRateLimits(storeLimits, now)
+				if latestQuota.Email == "" && storeLimits.Email != "" {
+					latestQuota.Email = storeLimits.Email
+				}
 				defaultSource := "codex_wham_usage"
 				if c.source == localClaudeSource {
 					defaultSource = "claude_oauth_usage"
 				}
-				if !latestQuota.FiveHour.OK && storeLimits.FiveHour.OK {
+				preferStore := !storeLimits.ObservedAt.IsZero() && (latestQuotaAt.IsZero() || storeLimits.ObservedAt.After(latestQuotaAt))
+				if (!latestQuota.FiveHour.OK || preferStore) && storeLimits.FiveHour.OK {
 					latestQuota.FiveHour = storeLimits.FiveHour
 					quotaSourceForWindow["5H"] = defaultSource
 				}
-				if !latestQuota.Week.OK && storeLimits.Week.OK {
+				if (!latestQuota.Week.OK || preferStore) && storeLimits.Week.OK {
 					latestQuota.Week = storeLimits.Week
 					quotaSourceForWindow["Week"] = defaultSource
 				}
@@ -376,7 +385,16 @@ func (c *LocalUsageCollector) buildItems(ctx context.Context, events []localUsag
 			continue
 		}
 		if window.Label == "5H" || window.Label == "Week" {
-			items = append(items, c.quotaItem(window, bucket, latestQuota.ForWindow(window.Label), quotaSourceForWindow[window.Label], onlineQuotaStatus))
+			observed := latestQuota.ForWindow(window.Label)
+			// 当 Codex 已观测到官方限额（如 Pro 套餐仅有周窗口）但当前窗口未下发且未配置本地估算上限时，
+			// 不伪造 100% 估算值，交给面板按“无限制”展示。
+			if c.source == localCodexSource && !observed.OK && window.QuotaCap <= 0 && latestQuota.HasAny() {
+				if window.Key == "today" || window.Key == "month" || window.Key == "weekly" {
+					items = append(items, c.windowUsageItem(window, bucket))
+				}
+				continue
+			}
+			items = append(items, c.quotaItem(window, bucket, observed, quotaSourceForWindow[window.Label], onlineQuotaStatus, latestQuota.Email))
 		}
 		if window.Key == "today" || window.Key == "month" || window.Key == "weekly" {
 			items = append(items, c.windowUsageItem(window, bucket))
@@ -430,7 +448,7 @@ func (c *LocalUsageCollector) buildItems(ctx context.Context, events []localUsag
 	return items
 }
 
-func (c *LocalUsageCollector) quotaItem(window localWindow, bucket *localUsageBucket, observed localQuotaObservation, observedSource string, onlineQuotaStatus string) model.DataItem {
+func (c *LocalUsageCollector) quotaItem(window localWindow, bucket *localUsageBucket, observed localQuotaObservation, observedSource string, onlineQuotaStatus string, accountEmail string) model.DataItem {
 	used := bucket.Messages
 	if window.QuotaUnit == "tokens" {
 		used = bucket.TotalTokens()
@@ -455,8 +473,15 @@ func (c *LocalUsageCollector) quotaItem(window localWindow, bucket *localUsageBu
 			resetAt = observed.ResetAt
 		}
 	}
+	email := strings.ToLower(strings.TrimSpace(accountEmail))
+	accountID := c.source
+	displayName := c.displayName()
+	if email != "" {
+		accountID = FormatCodexAccountObservationSource(email)
+		displayName = email
+	}
 	extra := map[string]any{
-		"account_id":        c.source,
+		"account_id":        accountID,
 		"used_percent":      usedPercent,
 		"remaining_percent": remainingPercent(usedPercent),
 		"window":            window.Label,
@@ -470,6 +495,9 @@ func (c *LocalUsageCollector) quotaItem(window localWindow, bucket *localUsageBu
 		"approx":            !observed.OK,
 		"quota_source":      quotaSource,
 	}
+	if email != "" {
+		extra["email"] = email
+	}
 	if c.source == localCodexSource {
 		extra["online_quota_status"] = normalizeCodexOnlineQuotaStatus(onlineQuotaStatus)
 	}
@@ -480,7 +508,7 @@ func (c *LocalUsageCollector) quotaItem(window localWindow, bucket *localUsageBu
 	return model.DataItem{
 		Source:   c.source,
 		Category: "quota",
-		Title:    fmt.Sprintf("账号 %s %s 额度", c.displayName(), window.Label),
+		Title:    fmt.Sprintf("账号 %s %s 额度", displayName, window.Label),
 		Value:    formatPercent(remainingPercent(usedPercent)),
 		Extra:    extra,
 	}

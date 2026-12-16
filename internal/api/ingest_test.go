@@ -220,3 +220,32 @@ func TestIngestAntigravityQuotaGroups(t *testing.T) {
 		t.Fatalf("multi-email observations = %+v, %v", multiGot, err)
 	}
 }
+
+func TestIngestCodexLocalPersistsAccountEmailQuota(t *testing.T) {
+	router, dataStore := newIngestTestRouter(t)
+	payload, _ := json.Marshal(map[string]any{
+		"machine_id":    "mbp",
+		"agent_version": "0.2.0",
+		"source":        "codex_local",
+		"records":       []map[string]any{},
+		"quota": map[string]any{
+			"email": "QQCyan@gmail.com",
+			"week":  map[string]any{"used_percent": 4.0, "reset_at": "2026-12-23T00:00:00Z"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/local-usage", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer ingest-token")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	got, err := dataStore.ListAgentQuotaObservations(collector.CodexAccountSourcePrefix)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("codex account observations = %+v, %v", got, err)
+	}
+	if got[0].Source != "codex:qqcyan@gmail.com" || got[0].Quota5hUsed != -1 || got[0].QuotaWeekUsed != 4 {
+		t.Fatalf("unexpected codex observation: %+v", got[0])
+	}
+}

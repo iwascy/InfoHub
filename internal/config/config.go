@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 )
 
 const (
+	defaultHost                   = "127.0.0.1"
 	defaultPort                   = 8080
 	defaultReadTimeoutSeconds     = 10
 	defaultWriteTimeoutSeconds    = 10
@@ -35,6 +38,7 @@ type Config struct {
 }
 
 type ServerConfig struct {
+	Host                   string `yaml:"host"`
 	Port                   int    `yaml:"port"`
 	AuthToken              string `yaml:"auth_token"`
 	DashboardToken         string `yaml:"dashboard_token"`
@@ -205,12 +209,15 @@ type LocalQuotaConfig struct {
 }
 
 type LocalCodexOnlineConfig struct {
-	Enabled        bool   `yaml:"enabled"`
-	AuthPath       string `yaml:"auth_path"`
-	BaseURL        string `yaml:"base_url"`
-	TimeoutSeconds int    `yaml:"timeout_seconds"`
-	UserAgent      string `yaml:"user_agent"`
-	StaleAfterSec  int    `yaml:"stale_after_seconds"`
+	Enabled              bool   `yaml:"enabled"`
+	CLIPath              string `yaml:"cli_path"`
+	DisableAppServer     bool   `yaml:"disable_app_server"`
+	QuotaIntervalSeconds int    `yaml:"quota_interval_seconds"`
+	AuthPath             string `yaml:"auth_path"`
+	BaseURL              string `yaml:"base_url"`
+	TimeoutSeconds       int    `yaml:"timeout_seconds"`
+	UserAgent            string `yaml:"user_agent"`
+	StaleAfterSec        int    `yaml:"stale_after_seconds"`
 }
 
 type StoreConfig struct {
@@ -295,7 +302,11 @@ func (c Config) ScheduleConfig() ScheduleConfig {
 }
 
 func (s ServerConfig) Address() string {
-	return fmt.Sprintf(":%d", s.Port)
+	host := strings.TrimSpace(s.Host)
+	if host == "" {
+		host = defaultHost
+	}
+	return net.JoinHostPort(host, strconv.Itoa(s.Port))
 }
 
 func (s ServerConfig) ReadTimeout() time.Duration {
@@ -330,9 +341,25 @@ func (c LocalCodexOnlineConfig) StaleAfter() time.Duration {
 	return time.Duration(c.StaleAfterSec) * time.Second
 }
 
+func (c LocalCodexOnlineConfig) QuotaInterval() time.Duration {
+	if c.QuotaIntervalSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(c.QuotaIntervalSeconds) * time.Second
+}
+
 func (c *Config) applyDefaults() {
 	if c.Dashboard.Template == "" {
 		c.Dashboard.Template = "trio"
+	}
+	if strings.TrimSpace(c.Server.Host) == "" {
+		if envHost := strings.TrimSpace(os.Getenv("SERVER_HOST")); envHost != "" {
+			c.Server.Host = envHost
+		} else if envHost := strings.TrimSpace(os.Getenv("HOST")); envHost != "" {
+			c.Server.Host = envHost
+		} else {
+			c.Server.Host = defaultHost
+		}
 	}
 	if c.Server.Port == 0 {
 		c.Server.Port = defaultPort

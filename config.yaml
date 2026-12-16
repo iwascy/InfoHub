@@ -13,13 +13,12 @@ server:
 dashboard:
   template: "trio" # trio | codex | deepseek-codex
   accounts:
-    - "cycyzg@gmail.com"
     - "qqcyan@gmail.com"
   antigravity_accounts:
     - "zwcycy@gmail.com"
     - "cycyzg@gmail.com"
   sources:
-    sub2api: "sub2api"
+    sub2api: "codex_local"
 
 collectors:
   claude_relay:
@@ -50,7 +49,8 @@ collectors:
     timeout_seconds: 15
     service:
       base_url: "${SUB2API_BASE_URL}"
-      headers: {}
+      headers:
+        x-api-key: "${SUB2API_ADMIN_API_KEY}"
       endpoints:
         accounts: "/api/v1/admin/accounts"
         today_stats: "/api/v1/admin/accounts/today-stats/batch"
@@ -74,16 +74,7 @@ collectors:
         email: "qqcyan@gmail.com"
         include_quota: true
     auth:
-      type: "login_json"
-      header_name: "Authorization"
-      token_prefix: "Bearer"
-      login_endpoint: "${SUB2API_BASE_URL}/api/v1/auth/login"
-      method: "POST"
-      token_path: "data.access_token"
-      headers: {}
-      credentials:
-        email: "${SUB2API_ADMIN_EMAIL}"
-        password: "${SUB2API_ADMIN_PASSWORD}"
+      type: "none"
 
   feishu:
     enabled: false
