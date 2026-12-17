@@ -97,10 +97,10 @@ collectors:
     # builtin: scan local JSONL files | ccusage: shell out to ccusage CLI
     # remote: aggregate records pushed by infohub-agent (requires sqlite store;
     #         set online.enabled false and run the agent on dev machines)
-    mode: "builtin"
+    mode: "remote"
     # remote_quota_stale_seconds: 1800  # max age of agent-reported quota in remote mode
     online:
-      enabled: true  # Read-only OAuth usage query; does not modify Claude Code config.
+      enabled: false  # Read-only OAuth usage query; does not modify Claude Code config.
       # auth_path: "${HOME}/.claude/.credentials.json"
       # base_url: "https://api.anthropic.com"
       # timeout_seconds: 8
@@ -118,10 +118,10 @@ collectors:
     paths:
       - "${HOME}/.codex/sessions"
     # builtin: scan local JSONL files | remote: aggregate agent-pushed records
-    mode: "builtin"
+    mode: "remote"
     # remote_quota_stale_seconds: 1800
     online:
-      enabled: true  # Uses ~/.codex/auth.json as an online 5H / Week quota fallback.
+      enabled: false  # Uses ~/.codex/auth.json as an online 5H / Week quota fallback.
       # auth_path: "${HOME}/.codex/auth.json"
       # base_url: "https://chatgpt.com"
       # timeout_seconds: 8
